@@ -1,0 +1,100 @@
+export type TamilMood = 'kuthu' | 'melody' | 'romantic' | 'retro' | 'mass' | 'devotional';
+
+export type SongSourceType = 'spotify-catalog' | 'local-file' | 'custom-audio';
+
+export interface Song {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  composer: string;
+  year: string;
+  durationSec: number;
+  language: 'tamil';
+  mood: TamilMood;
+  imageUrl: string;
+  streamUrl: string;
+  spotifyTrackId?: string;
+  spotifyUrl?: string;
+  sourceType: SongSourceType;
+  sourceLabel: string;
+  bitrateLabel?: string;
+  playCount?: number;
+  movie?: string;
+  lyricist?: string;
+  sourceReference?: string;
+}
+
+export interface AutoPlaylistRule {
+  mood?: TamilMood | 'all';
+  composer?: string;
+  era?: 'all' | 'latest' | '2010s' | '2000s' | '90s';
+  query?: string;
+  limit?: number;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  coverUrl?: string;
+  accentColor: string;
+  isAuto: boolean;
+  isSpotifyMatched?: boolean;
+  spotifyPlaylistId?: string;
+  spotifyUrl?: string;
+  sourceNote?: string;
+  autoRule?: AutoPlaylistRule;
+  songs: Song[];
+  createdAt: string;
+}
+
+export type SpotifyDirectoryCategory =
+  | 'Trending'
+  | 'Composers & Singers'
+  | 'Romance & Chill'
+  | 'Party & BGM'
+  | 'Era';
+
+export interface SpotifyDirectoryItem {
+  id: string;
+  name: string;
+  description: string;
+  category: SpotifyDirectoryCategory;
+  accentColor: string;
+  coverUrl?: string;
+  spotifyPlaylistId: string;
+  searchQuery: string;
+  estimatedTracks: number;
+  official?: boolean;
+}
+
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface SpotifySearchResult {
+  spotifyId: string;
+  name: string;
+  coverUrl: string;
+  spotifyUrl: string;
+  source: 'spotify-live' | 'directory';
+}
+
+export type ActiveView =
+  | 'home'
+  | 'search'
+  | 'spotify'
+  | 'player'
+  | 'playlist'
+  | 'liked'
+  | 'library'
+  | 'artist'
+  | 'local'
+  | 'scrapers';
+
+export interface CustomMp3Input {
+  title: string;
+  artist: string;
+  album?: string;
+  mp3Url: string;
+  targetPlaylistId?: string;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "IsaiStream — Tamil Auto-Playlist & MP3 Studio",
+  "description": "Spotify-inspired Tamil music streaming workspace with automated Tamil-only playlists, live Kollywood search, MassTamilan MP3 source finder, and M3U playlist export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
