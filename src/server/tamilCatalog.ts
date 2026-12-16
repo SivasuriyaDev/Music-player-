@@ -56,7 +56,7 @@ function buildSpotifySongRecord(params: {
     spotifyTrackId: trackId,
     spotifyUrl: trackId ? `https://open.spotify.com/track/${trackId}` : undefined,
     sourceType: 'spotify-catalog',
-    sourceLabel: 'Spotify Track',
+    sourceLabel: 'Full Track Ready',
   };
 }
 
@@ -76,10 +76,11 @@ async function fetchLiveSpotifyTamilPool(forceRefresh = false): Promise<Song[]> 
 
   const seedDirectoryIds = [
     'sp-hot-hits-tamil',
-    'sp-anirudh-hits',
-    'sp-ar-rahman-tamil',
-    'sp-yuvan-hits',
-    'sp-ilaiyaraaja-hits',
+    'sp-this-is-anirudh',
+    'sp-this-is-rahman',
+    'sp-this-is-yuvan',
+    'sp-this-is-ilaiyaraaja',
+    'sp-this-is-harris',
     'sp-tamil-2000s',
     'sp-tamil-party-time',
     'sp-tamil-romance',
@@ -234,6 +235,7 @@ export async function getAutoPlaylists(forceRefresh = false): Promise<{
       id: 'auto-2000s-retro',
       name: '2000s Yuvan & Harris Retro',
       description: 'Cassette-era Chennai nostalgia from Yuvan Shankar Raja and Harris Jayaraj.',
+      coverUrl: 'https://i.scdn.co/image/ab67706f00000002b53efcbe5f20236adf7a0018',
       accentColor: '#EC4899',
       spotifyPlaylistId: '37i9dQZF1DWTnDuST8OorZ',
       rule: { era: '2000s', mood: 'all', limit: 28 },
@@ -251,16 +253,18 @@ export async function getAutoPlaylists(forceRefresh = false): Promise<{
       id: 'auto-ilaiyaraaja-gold',
       name: 'Isaignani Ilaiyaraaja Gold',
       description: 'Evergreen 80s and 90s Tamil cinema masterworks curated from Raaja classics.',
+      coverUrl: 'https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/thisisv3/3m49WVMU4zCkaVEKb8kFW7/en',
       accentColor: '#EAB308',
-      spotifyPlaylistId: '37i9dQZF1DWU4V8M97s1eY',
+      spotifyPlaylistId: '37i9dQZF1DZ06evO1WIxRk',
       rule: { composer: 'Ilaiyaraaja', mood: 'all', era: 'all', limit: 25 },
     },
     {
       id: 'auto-kollywood-kuthu-party',
       name: 'Tamil Party & Kuthu Energy',
       description: 'Non-stop Tamil celebration hits, dance numbers, and theatre bangers.',
+      coverUrl: 'https://i.scdn.co/image/ab67706f00000002078a7ba93f9c18ee6e852ce6',
       accentColor: '#F43F5E',
-      spotifyPlaylistId: '37i9dQZF1DX4JAvHpjipBk',
+      spotifyPlaylistId: '37i9dQZF1DX0nA91dV2ts4',
       rule: { mood: 'kuthu', era: 'all', limit: 28 },
     },
   ];

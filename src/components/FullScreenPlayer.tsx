@@ -1,6 +1,7 @@
 import {
   HardDriveUpload,
   Heart,
+  Loader2,
   Minimize2,
   Pause,
   Play,
@@ -21,6 +22,7 @@ interface FullScreenPlayerProps {
   open: boolean;
   song: Song | null;
   isPlaying: boolean;
+  isResolving?: boolean;
   isShuffle: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
@@ -49,6 +51,7 @@ export function FullScreenPlayer({
   open,
   song,
   isPlaying,
+  isResolving = false,
   isShuffle,
   repeatMode,
   isLiked,
@@ -86,10 +89,14 @@ export function FullScreenPlayer({
       {/* Ambient Blurred Background */}
       {song.imageUrl ? (
         <img
+          key={song.imageUrl}
           src={song.imageUrl}
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
           className="fixed inset-0 w-full h-full object-cover opacity-25 blur-3xl scale-110 pointer-events-none"
         />
       ) : null}
@@ -99,7 +106,7 @@ export function FullScreenPlayer({
       <div className="relative z-10 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium text-[#1DB954]">
-            {hasAudio ? 'Playing Local Audio' : 'Tamil Catalog Track'}
+            {hasAudio ? 'Playing Full Track' : isResolving ? 'Loading Full Song...' : 'Tamil Catalog Track'}
           </p>
           <p className="text-sm font-semibold text-white mt-0.5 truncate">{song.album}</p>
         </div>
@@ -262,10 +269,12 @@ export function FullScreenPlayer({
           <button
             type="button"
             onClick={onTogglePlay}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+            aria-label={isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
             className="w-14 h-14 rounded-full bg-white hover:scale-105 text-black flex items-center justify-center shadow-xl transition-transform"
           >
-            {hasAudio && isPlaying ? (
+            {isResolving ? (
+              <Loader2 className="w-6 h-6 animate-spin text-black" />
+            ) : hasAudio && isPlaying ? (
               <Pause className="w-6 h-6 fill-current" />
             ) : (
               <Play className="w-6 h-6 fill-current ml-0.5" />

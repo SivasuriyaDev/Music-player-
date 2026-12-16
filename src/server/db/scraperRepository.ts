@@ -88,6 +88,26 @@ export class ScraperRepository {
       }
     }
 
+    // One-time seed of newly added MassTamilan connector into pre-existing databases
+    const masstamilanCfg = DEFAULT_SCRAPER_CONFIGS.find((c) => c.id === 'masstamilan_dev');
+    const seededMasstamilanMarker = this.db
+      .prepare('SELECT id FROM schema_migrations WHERE id = ?')
+      .get('seed_masstamilan_dev_v1') as { id: string } | undefined;
+    if (!seededMasstamilanMarker) {
+      if (masstamilanCfg && !this.getSourceByIdOrSlug(masstamilanCfg.id)) {
+        this.upsertSource(masstamilanCfg);
+      }
+      this.db
+        .prepare(
+          'INSERT OR IGNORE INTO schema_migrations (id, description, applied_at) VALUES (?, ?, ?)'
+        )
+        .run(
+          'seed_masstamilan_dev_v1',
+          'Seed built-in MassTamilan (https://masstamilan.dev) Tamil MP3 catalog connector',
+          new Date().toISOString()
+        );
+    }
+
     // One-time disable of 30s iTunes trial preview connector in pre-existing databases
     const trialDisabledMarker = this.db
       .prepare('SELECT id FROM schema_migrations WHERE id = ?')

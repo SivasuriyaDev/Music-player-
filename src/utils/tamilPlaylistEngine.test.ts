@@ -12,6 +12,7 @@ import {
   formatDuration,
   formatTotalPlaylistDuration,
   generateM3UPlaylist,
+  isGenericPlaylistArtwork,
   isPreviewStreamUrl,
   isPrivateOrLocalHost,
   isSafeExternalUrl,
@@ -21,6 +22,7 @@ import {
   mergeLocalAudioWithCatalog,
   normalizeTrackMatchKey,
   parseSpotifyPlaylistId,
+  preferTrackArtwork,
   sanitizeHttpUrl,
   validateMp3SourceInput,
 } from './tamilPlaylistEngine';
@@ -289,9 +291,51 @@ test('30s iTunes preview detection and automatic upgrade when a full local MP3 i
   assert.equal(upgraded[0].isPreview, false);
   assert.equal(isSongPreviewOnly(upgraded[0]), false);
 
-  // Official full-song links are safe HTTPS links
+  // Official track link is a safe HTTPS Spotify link
   const links = buildOfficialFullSongLinks(previewSong);
-  assert.ok(links.youtubeMusicUrl.startsWith('https://music.youtube.com/search?q='));
   assert.ok(links.spotifyUrl.startsWith('https://open.spotify.com/'));
 });
 
+test('isGenericPlaylistArtwork and preferTrackArtwork upgrade generic playlist banners to per-track art', () => {
+  assert.equal(isGenericPlaylistArtwork(''), true);
+  assert.equal(isGenericPlaylistArtwork(null), true);
+  assert.equal(isGenericPlaylistArtwork('/src/assets/images/hottamilhits.png'), true);
+  assert.equal(isGenericPlaylistArtwork('https://pickasso.spotifycdn.com/image/ab67706c0000da841234'), true);
+  assert.equal(isGenericPlaylistArtwork('https://mosaic.scdn.co/640/ab67616d00001e02'), true);
+  assert.equal(isGenericPlaylistArtwork('https://i.scdn.co/image/ab67706f00000002d062a00b3847'), true);
+  assert.equal(isGenericPlaylistArtwork('https://i.scdn.co/image/ab67706c0000da84abcd1234'), true);
+  assert.equal(isGenericPlaylistArtwork('https://c.saavncdn.com/111/One-Name-500x500.jpg'), false);
+  assert.equal(isGenericPlaylistArtwork('https://i.scdn.co/image/ab67616d0000b273realalbum'), false);
+
+  const saavnTrackArt = 'https://c.saavncdn.com/111/One-Name-500x500.jpg';
+  const genericSpotifyBanner = 'https://i.scdn.co/image/ab67706f00000002d062a00b3847';
+  const realSpotifyAlbumArt = 'https://i.scdn.co/image/ab67616d0000b273realalbum';
+
+  // Generic/empty artwork upgrades to real per-track artwork
+  assert.equal(preferTrackArtwork('', saavnTrackArt), saavnTrackArt);
+  assert.equal(preferTrackArtwork(genericSpotifyBanner, saavnTrackArt), saavnTrackArt);
+
+  // Existing real per-track artwork is preserved over empty or generic candidate
+  assert.equal(preferTrackArtwork(realSpotifyAlbumArt, ''), realSpotifyAlbumArt);
+  assert.equal(preferTrackArtwork(realSpotifyAlbumArt, genericSpotifyBanner), realSpotifyAlbumArt);
+  assert.equal(preferTrackArtwork(realSpotifyAlbumArt, saavnTrackArt), realSpotifyAlbumArt);
+
+  // buildAutoPlaylist falls back to first selected song imageUrl when coverUrl is omitted
+  const autoMix = buildAutoPlaylist(
+    {
+      id: 'auto-cover-fallback',
+      name: 'Auto Fallback',
+      description: 'Uses first song artwork',
+      rule: { composer: 'Anirudh', limit: 5 },
+    },
+    [
+      makeSong({
+        id: 'track-art-1',
+        title: 'One Name',
+        composer: 'Anirudh Ravichander',
+        imageUrl: saavnTrackArt,
+      }),
+    ]
+  );
+  assert.equal(autoMix.coverUrl, saavnTrackArt);
+});

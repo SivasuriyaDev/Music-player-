@@ -4,11 +4,25 @@ import { cleanSpotifyTrackTitle, isPreviewStreamUrl } from '../../utils/tamilPla
 import type { ScraperRepository } from '../db/scraperRepository';
 import { verifyAudioDownloadLink } from './audioLinkVerifier';
 import type { ScraperEngine } from './engine';
+import {
+  clearGaanaResolverCache,
+  searchGaanaFullTrack,
+  type GaanaFetcher,
+} from './gaanaResolver';
+import {
+  clearJioSaavnResolverCache,
+  searchJioSaavnFullTrack,
+  type JioSaavnFetcher,
+} from './jiosaavnResolver';
+import type { SavedStreamStore } from './savedStreamStore';
 
 export interface ResolvedAudioResult {
   found: boolean;
   verified?: boolean;
+  playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
   streamUrl: string | null;
+  isHls?: boolean;
+  durationSec?: number | null;
   audioFormat: string | null;
   fileSizeLabel?: string | null;
   sourceLabel: string | null;
@@ -25,11 +39,13 @@ interface CacheEntry {
 const AUDIO_CACHE = new Map<string, CacheEntry>();
 const INFLIGHT_RESOLUTIONS = new Map<string, Promise<ResolvedAudioResult>>();
 const POSITIVE_TTL_MS = 30 * 60 * 1000;
-const NEGATIVE_TTL_MS = 60 * 1000;
+const NEGATIVE_TTL_MS = 10 * 1000;
 
 export function clearAudioResolverCache(): void {
   AUDIO_CACHE.clear();
   INFLIGHT_RESOLUTIONS.clear();
+  clearGaanaResolverCache();
+  clearJioSaavnResolverCache();
 }
 
 function extractPrimaryArtist(artist?: string): string {
@@ -119,15 +135,29 @@ export function scoreAudioCandidate(
   return score;
 }
 
+export interface AudioResolverDeps {
+  repo: ScraperRepository;
+  engine: ScraperEngine;
+  savedStore?: SavedStreamStore;
+  enableGaanaFallback?: boolean;
+  gaanaFetcher?: GaanaFetcher;
+  skipGaanaHlsVerify?: boolean;
+  enableJioSaavnFallback?: boolean;
+  jiosaavnFetcher?: JioSaavnFetcher;
+  skipJioSaavnCdnVerify?: boolean;
+}
+
 /**
  * Multi-source full-track audio resolver.
- * Searches all enabled Scraper Studio connectors and previously scraped full-audio records,
- * then verifies download links before returning a playable stream URL.
+ * Priority 0: Previously saved link in JSON Link Vault (zero external requests)
+ * Priority 1: Verified direct MP3/FLAC links from Scraper Studio connectors & local DB
+ * Priority 2 (Primary): JioSaavnPy 320 kbps AAC stream (lowers request rate to Gaana)
+ * Priority 3 (Secondary): GaanaPy 320 kbps AAC HLS stream fallback when JioSaavnPy misses a track
  * Explicitly excludes 30-second trial/preview services (such as iTunes preview clips).
  */
 export async function resolveTamilSongAudioStream(
-  params: { title: string; artist?: string; album?: string },
-  deps: { repo: ScraperRepository; engine: ScraperEngine }
+  params: { title: string; artist?: string; album?: string; forceRefresh?: boolean },
+  deps: AudioResolverDeps
 ): Promise<ResolvedAudioResult> {
   const cleanTitle = cleanSpotifyTrackTitle(params.title).trim() || params.title.trim();
   const primaryArtist = extractPrimaryArtist(params.artist);
@@ -135,7 +165,10 @@ export async function resolveTamilSongAudioStream(
     return {
       found: false,
       verified: false,
+      playbackType: null,
       streamUrl: null,
+      isHls: false,
+      durationSec: null,
       audioFormat: null,
       fileSizeLabel: null,
       sourceLabel: null,
@@ -154,14 +187,43 @@ export async function resolveTamilSongAudioStream(
     primaryArtist
   )}`;
 
-  const cached = AUDIO_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.result;
+  if (params.forceRefresh) {
+    deps.savedStore?.deleteSavedStream(cleanTitle, params.artist || primaryArtist);
+    AUDIO_CACHE.delete(cacheKey);
   }
 
-  const existingInflight = INFLIGHT_RESOLUTIONS.get(cacheKey);
-  if (existingInflight) {
-    return existingInflight;
+  // Priority 0: Instant lookup from Saved JSON Link Vault (no external search needed)
+  if (!params.forceRefresh && deps.savedStore) {
+    const saved = deps.savedStore.getSavedStream(cleanTitle, params.artist || primaryArtist);
+    if (saved) {
+      return {
+        found: true,
+        verified: true,
+        playbackType: saved.playbackType,
+        streamUrl: saved.streamUrl,
+        isHls: saved.isHls,
+        durationSec: saved.durationSec,
+        audioFormat: saved.audioFormat,
+        fileSizeLabel: null,
+        sourceLabel: saved.sourceLabel,
+        artwork: saved.artwork,
+        isPreview: false,
+        searchedSources: ['Saved Link Vault'],
+      };
+    }
+  }
+
+  const useCache = !deps.gaanaFetcher && !deps.jiosaavnFetcher && !params.forceRefresh;
+  if (useCache) {
+    const cached = AUDIO_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.result;
+    }
+
+    const existingInflight = INFLIGHT_RESOLUTIONS.get(cacheKey);
+    if (existingInflight) {
+      return existingInflight;
+    }
   }
 
   const runResolution = async (): Promise<ResolvedAudioResult> => {
@@ -175,7 +237,7 @@ export async function resolveTamilSongAudioStream(
       .filter((c) => c.audioUrl && !isPreviewStreamUrl(c.audioUrl));
     candidates.push(...storedCandidates);
 
-    // 2. Live multi-source search across all enabled Scraper Studio connectors that support audio/search
+    // 2. Live multi-source search across enabled Scraper Studio connectors that support direct audio extraction
     const liveSources = enabledSources.filter(
       (s) => s.config.search?.queryParameter !== '' || Boolean(s.config.extraction?.audioUrl)
     );
@@ -200,7 +262,7 @@ export async function resolveTamilSongAudioStream(
       }
     }
 
-    // Rank candidates by title/artist score and verify top unique download links
+    // Rank direct MP3/FLAC candidates by title/artist score and verify top unique download links
     const ranked = candidates
       .map((cand) => ({
         cand,
@@ -235,7 +297,10 @@ export async function resolveTamilSongAudioStream(
         resolved = {
           found: true,
           verified: true,
+          playbackType: 'direct-audio',
           streamUrl: check.finalUrl || url,
+          isHls: false,
+          durationSec: null,
           audioFormat: format,
           fileSizeLabel: check.fileSizeLabel,
           sourceLabel: `${entry.cand.source} · Verified ${format}`,
@@ -247,10 +312,81 @@ export async function resolveTamilSongAudioStream(
       }
     }
 
+    // 3. Priority 2 (Primary Streaming): JioSaavnPy 320 kbps AAC
+    const allowJioSaavn = deps.enableJioSaavnFallback ?? true;
+    if (!resolved && allowJioSaavn) {
+      searchedSources.push('JioSaavnPy 320kbps');
+      const jiosaavn = await searchJioSaavnFullTrack(
+        {
+          title: cleanTitle,
+          artist: params.artist || primaryArtist,
+          album: params.album,
+        },
+        {
+          fetcher: deps.jiosaavnFetcher,
+          skipCdnVerify: Boolean(deps.skipJioSaavnCdnVerify),
+        }
+      );
+
+      if (jiosaavn.found && jiosaavn.streamUrl) {
+        resolved = {
+          found: true,
+          verified: true,
+          playbackType: 'jiosaavn-aac',
+          streamUrl: jiosaavn.streamUrl,
+          isHls: false,
+          durationSec: jiosaavn.durationSec,
+          audioFormat: jiosaavn.audioFormat || '320 kbps AAC',
+          fileSizeLabel: null,
+          sourceLabel: jiosaavn.sourceLabel || 'JioSaavnPy · Full Audio',
+          artwork: jiosaavn.artwork,
+          isPreview: false,
+          searchedSources,
+        };
+      }
+    }
+
+    // 4. Priority 3 (Secondary Fallback): GaanaPy 320 kbps AAC HLS when JioSaavnPy misses a track
+    const allowGaana = deps.enableGaanaFallback ?? true;
+    if (!resolved && allowGaana) {
+      searchedSources.push('GaanaPy 320kbps');
+      const gaana = await searchGaanaFullTrack(
+        {
+          title: cleanTitle,
+          artist: params.artist || primaryArtist,
+          album: params.album,
+        },
+        {
+          fetcher: deps.gaanaFetcher,
+          skipHlsVerify: Boolean(deps.skipGaanaHlsVerify),
+        }
+      );
+
+      if (gaana.found && gaana.proxyStreamUrl) {
+        resolved = {
+          found: true,
+          verified: true,
+          playbackType: 'gaana-hls',
+          streamUrl: gaana.proxyStreamUrl,
+          isHls: true,
+          durationSec: gaana.durationSec,
+          audioFormat: gaana.audioFormat || '320 kbps AAC',
+          fileSizeLabel: null,
+          sourceLabel: gaana.sourceLabel || 'GaanaPy · Full Audio',
+          artwork: gaana.artwork,
+          isPreview: false,
+          searchedSources,
+        };
+      }
+    }
+
     const result: ResolvedAudioResult = resolved ?? {
       found: false,
       verified: false,
+      playbackType: null,
       streamUrl: null,
+      isHls: false,
+      durationSec: null,
       audioFormat: null,
       fileSizeLabel: null,
       sourceLabel: null,
@@ -259,17 +395,87 @@ export async function resolveTamilSongAudioStream(
       searchedSources,
     };
 
-    AUDIO_CACHE.set(cacheKey, {
-      result,
-      expiresAt: Date.now() + (result.found ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS),
-    });
+    if (result.found && result.streamUrl && result.playbackType && deps.savedStore) {
+      deps.savedStore.saveResolvedStream({
+        title: cleanTitle,
+        artist: params.artist || primaryArtist,
+        album: params.album,
+        playbackType: result.playbackType,
+        streamUrl: result.streamUrl,
+        isHls: result.isHls,
+        durationSec: result.durationSec,
+        audioFormat: result.audioFormat,
+        sourceLabel: result.sourceLabel,
+        artwork: result.artwork,
+      });
+    }
+
+    if (useCache) {
+      AUDIO_CACHE.set(cacheKey, {
+        result,
+        expiresAt: Date.now() + (result.found ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS),
+      });
+    }
 
     return result;
   };
+
+  if (!useCache) {
+    return runResolution();
+  }
 
   const promise = runResolution().finally(() => {
     INFLIGHT_RESOLUTIONS.delete(cacheKey);
   });
   INFLIGHT_RESOLUTIONS.set(cacheKey, promise);
   return promise;
+}
+
+export async function resolvePlaylistBatchAudio(
+  songs: Array<{ id: string; title: string; artist?: string; album?: string }>,
+  deps: AudioResolverDeps,
+  options: { concurrency?: number; maxSongs?: number } = {}
+): Promise<Record<string, ResolvedAudioResult>> {
+  const maxSongs = Math.min(60, Math.max(1, options.maxSongs ?? 40));
+  const concurrency = Math.min(6, Math.max(1, options.concurrency ?? 4));
+  const queue = songs.slice(0, maxSongs);
+  const resolved: Record<string, ResolvedAudioResult> = {};
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < queue.length) {
+      const idx = cursor;
+      cursor += 1;
+      const item = queue[idx];
+      if (!item || !item.id || !item.title) continue;
+      try {
+        resolved[item.id] = await resolveTamilSongAudioStream(
+          {
+            title: item.title,
+            artist: item.artist,
+            album: item.album,
+          },
+          deps
+        );
+      } catch {
+        resolved[item.id] = {
+          found: false,
+          verified: false,
+          playbackType: null,
+          streamUrl: null,
+          isHls: false,
+          durationSec: null,
+          audioFormat: null,
+          fileSizeLabel: null,
+          sourceLabel: null,
+          artwork: null,
+          isPreview: false,
+          searchedSources: [],
+        };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+  return resolved;
 }

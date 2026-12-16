@@ -3,6 +3,7 @@ import {
   HardDriveUpload,
   Heart,
   ListPlus,
+  Loader2,
   Maximize2,
   Pause,
   Play,
@@ -24,6 +25,7 @@ import { CoverArt } from './CoverArt';
 interface MusicPlayerViewProps {
   currentSong: Song | null;
   isPlaying: boolean;
+  isResolving?: boolean;
   isShuffle: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
@@ -57,6 +59,7 @@ interface MusicPlayerViewProps {
 export function MusicPlayerView({
   currentSong,
   isPlaying,
+  isResolving = false,
   isShuffle,
   repeatMode,
   isLiked,
@@ -150,10 +153,14 @@ export function MusicPlayerView({
         >
           {currentSong.imageUrl ? (
             <img
+              key={currentSong.imageUrl}
               src={currentSong.imageUrl}
               alt=""
               aria-hidden="true"
               referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
               className="absolute inset-0 w-full h-full object-cover opacity-30 blur-3xl scale-110 pointer-events-none"
             />
           ) : null}
@@ -164,7 +171,7 @@ export function MusicPlayerView({
             <div className="w-full flex items-center justify-between gap-3 mb-5">
               <div className="text-left min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  {hasAudio ? 'Playing Full Track' : 'Multi-Source Queue'}
+                  {hasAudio ? 'Playing Full Track' : isResolving ? 'Loading Full Song...' : 'Ready To Play'}
                 </p>
                 <p className="text-sm font-bold text-white truncate">{currentSong.album}</p>
               </div>
@@ -288,10 +295,12 @@ export function MusicPlayerView({
               <button
                 type="button"
                 onClick={onTogglePlay}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
+                aria-label={isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
                 className="w-16 h-16 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center shadow-xl transition-transform"
               >
-                {hasAudio && isPlaying ? (
+                {isResolving ? (
+                  <Loader2 className="w-7 h-7 animate-spin text-black" />
+                ) : hasAudio && isPlaying ? (
                   <Pause className="w-7 h-7 fill-current" />
                 ) : (
                   <Play className="w-7 h-7 fill-current ml-0.5" />
@@ -334,7 +343,7 @@ export function MusicPlayerView({
             {!hasAudio ? (
               <div className="mt-5 w-full rounded-xl bg-white/[0.06] border border-white/[0.08] p-3.5 space-y-2.5 text-left">
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Search all enabled Scraper Studio connectors for a full audio stream, or attach your local 320 kbps MP3/FLAC file.
+                  Fetch JioSaavnPy &amp; GaanaPy 320 kbps audio or search enabled Scraper Studio connectors, or attach your local 320 kbps MP3/FLAC file.
                 </p>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   {onScrapeSong ? (

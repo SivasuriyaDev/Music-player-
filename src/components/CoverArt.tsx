@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
 
 interface CoverArtProps {
@@ -17,6 +17,10 @@ export function CoverArt({
   titleHint,
 }: CoverArtProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -37,6 +41,7 @@ export function CoverArt({
 
   return (
     <img
+      key={src}
       src={src}
       alt={alt}
       referrerPolicy="no-referrer"

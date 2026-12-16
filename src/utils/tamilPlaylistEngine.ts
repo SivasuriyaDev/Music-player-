@@ -130,6 +130,36 @@ export function deduplicateSongs(songs: Song[]): Song[] {
   return unique;
 }
 
+export function isGenericPlaylistArtwork(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return true;
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/src/assets/images/')) return true;
+  if (trimmed.includes('pickasso.spotifycdn.com/')) return true;
+  if (trimmed.includes('mosaic.scdn.co/')) return true;
+  if (
+    (trimmed.includes('scdn.co/image/') || trimmed.includes('spotifycdn.com/image/')) &&
+    /\/ab67706[fc]/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function preferTrackArtwork(
+  existingUrl?: string | null,
+  candidateUrl?: string | null
+): string {
+  const existing = sanitizeHttpUrl(existingUrl) || '';
+  const candidate = sanitizeHttpUrl(candidateUrl) || '';
+  if (candidate && !isGenericPlaylistArtwork(candidate)) {
+    if (!existing || isGenericPlaylistArtwork(existing)) {
+      return candidate;
+    }
+  }
+  return existing || candidate || '';
+}
+
 export function buildAutoPlaylist(
   params: {
     id: string;
@@ -164,15 +194,17 @@ export function buildAutoPlaylist(
     return true;
   });
 
+  const selectedSongs = filtered.slice(0, limit);
+
   return {
     id: params.id,
     name: params.name,
     description: params.description,
-    coverUrl: params.coverUrl,
+    coverUrl: params.coverUrl || selectedSongs.find((s) => s.imageUrl)?.imageUrl,
     accentColor: params.accentColor ?? '#1DB954',
     isAuto: true,
     autoRule: params.rule,
-    songs: filtered.slice(0, limit),
+    songs: selectedSongs,
     createdAt: new Date().toISOString(),
   };
 }
@@ -437,7 +469,7 @@ export function findMatchingLocalSong(song: Song, localSongs: Song[]): Song | nu
 export function isPreviewStreamUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim().toLowerCase();
-  if (!trimmed || trimmed.startsWith('blob:')) return false;
+  if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('/api/')) return false;
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname;
@@ -445,7 +477,9 @@ export function isPreviewStreamUrl(url?: string | null): boolean {
       host === 'p.scdn.co' ||
       host.endsWith('.mzstatic.com') ||
       host === 'itunes.apple.com' ||
-      parsed.pathname.includes('/mzaf_')
+      host === 'preview.saavncdn.com' ||
+      parsed.pathname.includes('/mzaf_') ||
+      parsed.pathname.endsWith('_p.mp4')
     ) {
       return true;
     }
@@ -463,7 +497,6 @@ export function isSongPreviewOnly(song: Song | null | undefined): boolean {
 }
 
 export function buildOfficialFullSongLinks(song: Song): {
-  youtubeMusicUrl: string;
   spotifyUrl: string;
 } {
   const cleanTitle = cleanSpotifyTrackTitle(song.title) || song.title;
@@ -472,7 +505,6 @@ export function buildOfficialFullSongLinks(song: Song): {
   const safeSpotify = sanitizeHttpUrl(song.spotifyUrl);
 
   return {
-    youtubeMusicUrl: `https://music.youtube.com/search?q=${encodeURIComponent(query)}`,
     spotifyUrl: safeSpotify || `https://open.spotify.com/search/${encodeURIComponent(query)}`,
   };
 }

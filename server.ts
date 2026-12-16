@@ -6,10 +6,12 @@ import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { closeDatabase, getDatabase } from './src/server/db/database';
 import { ScraperRepository } from './src/server/db/scraperRepository';
 import { AdminAuthManager } from './src/server/scraper/adminAuth';
-import { resolveTamilSongAudioStream } from './src/server/scraper/audioResolver';
+import { resolvePlaylistBatchAudio, resolveTamilSongAudioStream } from './src/server/scraper/audioResolver';
 import { ScraperEngine } from './src/server/scraper/engine';
+import { isAllowedGaanaCdnUrl, rewriteGaanaHlsManifest } from './src/server/scraper/gaanaResolver';
 import { syncActiveConnectorsToPlaylists } from './src/server/scraper/playlistConnectorSync';
 import { createScraperRouter } from './src/server/scraper/router';
+import { SavedStreamStore } from './src/server/scraper/savedStreamStore';
 import {
   generateCustomAutoPlaylist,
   getAutoPlaylists,
@@ -123,7 +125,7 @@ async function startServer() {
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: https:",
         "media-src 'self' https: blob:",
-        "frame-src 'none'",
+        "frame-src 'self'",
         connectSrc,
         "object-src 'none'",
         "base-uri 'self'",
@@ -133,6 +135,7 @@ async function startServer() {
   });
 
   const apiLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60 });
+  const savedStreamStore = new SavedStreamStore();
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'IsaiStream Official Spotify & Local Audio API' });
@@ -147,19 +150,22 @@ async function startServer() {
         return res.json({ songs: [] });
       }
       const songs = await searchTamilSongs(q, limit);
-      return res.json({ songs });
+      return res.json({ songs: savedStreamStore.hydrateSongs(songs) });
     } catch (err) {
       console.error('Search error:', err);
       return res.status(500).json({ error: 'Failed to search Tamil songs.' });
     }
   });
 
-  // Fetch auto-curated Tamil playlists sourced from Spotify official playlists
+  // Fetch auto-curated Tamil playlists sourced from Spotify official playlists (pre-hydrated with saved stream links)
   app.get('/api/tamil/playlists/auto', apiLimiter, async (req, res) => {
     try {
       const refresh = req.query.refresh === '1';
       const data = await getAutoPlaylists(refresh);
-      return res.json(data);
+      return res.json({
+        playlists: savedStreamStore.hydratePlaylists(data.playlists),
+        featuredSongs: savedStreamStore.hydrateSongs(data.featuredSongs),
+      });
     } catch (err) {
       console.error('Auto-playlist error:', err);
       return res.status(500).json({ error: 'Failed to load auto-playlists.' });
@@ -181,7 +187,12 @@ async function startServer() {
             ? Math.min(40, Math.max(5, Math.floor(limit)))
             : 25,
       });
-      return res.json({ playlist });
+      return res.json({
+        playlist: {
+          ...playlist,
+          songs: savedStreamStore.hydrateSongs(playlist.songs),
+        },
+      });
     } catch (err) {
       console.error('Custom auto-playlist error:', err);
       return res.status(500).json({ error: 'Failed to generate auto-playlist.' });
@@ -218,7 +229,12 @@ async function startServer() {
       if (!playlist) {
         return res.status(404).json({ error: 'Spotify Tamil playlist not found.' });
       }
-      return res.json({ playlist });
+      return res.json({
+        playlist: {
+          ...playlist,
+          songs: savedStreamStore.hydrateSongs(playlist.songs),
+        },
+      });
     } catch (err) {
       console.error('Directory load error:', err);
       return res.status(500).json({ error: 'Failed to load Spotify Tamil playlist.' });
@@ -233,7 +249,13 @@ async function startServer() {
         return res.status(400).json({ error: 'Please paste a Spotify playlist link or enter a playlist name.' });
       }
       const result = await matchSpotifyPlaylistFromInput(input);
-      return res.json(result);
+      return res.json({
+        ...result,
+        playlist: {
+          ...result.playlist,
+          songs: savedStreamStore.hydrateSongs(result.playlist.songs),
+        },
+      });
     } catch (err) {
       const message =
         err instanceof Error && err.message.length < 160
@@ -249,7 +271,10 @@ async function startServer() {
     try {
       const name = sanitizeQueryParam(req.query.name, 100) || 'Anirudh Ravichander';
       const profile = await getTamilArtistProfile(name);
-      return res.json(profile);
+      return res.json({
+        ...profile,
+        tracks: savedStreamStore.hydrateSongs(profile.tracks),
+      });
     } catch (err) {
       console.error('Artist profile error:', err);
       return res.status(500).json({ error: 'Failed to load artist profile.' });
@@ -263,25 +288,147 @@ async function startServer() {
   const scraperAuth = new AdminAuthManager(scraperRepo);
   const scraperEngine = new ScraperEngine(scraperRepo);
   const scraperLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 45 });
-  const playLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120 });
+  const playLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 240 });
 
-  // Resolve a playable official audio stream (M4A/MP3) for any Tamil catalog track on demand
+  // Safe SSRF-guarded HLS manifest & AAC/TS segment proxy for GaanaPy 320 kbps audio
+  app.get('/api/tamil/gaana-hls', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isAllowedGaanaCdnUrl(rawUrl)) {
+      return res.status(403).json({ error: 'Only verified Gaana CDN HLS streams are allowed.' });
+    }
+
+    try {
+      const upstream = await fetch(rawUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Origin: 'https://gaana.com',
+          Referer: 'https://gaana.com/',
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: 'Upstream Gaana CDN stream unavailable.' });
+      }
+
+      const contentType = upstream.headers.get('content-type') || '';
+      const isManifest =
+        contentType.toLowerCase().includes('mpegurl') ||
+        /\.m3u8(\?|$)/i.test(rawUrl);
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+
+      if (isManifest) {
+        const manifestText = await upstream.text();
+        if (!manifestText.includes('#EXTM3U')) {
+          return res.status(502).json({ error: 'Invalid HLS playlist returned by CDN.' });
+        }
+        const rewritten = rewriteGaanaHlsManifest(manifestText, upstream.url || rawUrl);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        return res.status(200).send(rewritten);
+      }
+
+      const bytes = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', contentType || 'video/MP2T');
+      res.setHeader('Content-Length', String(bytes.length));
+      return res.status(200).send(bytes);
+    } catch (err) {
+      console.error('Gaana HLS proxy error:', err);
+      return res.status(502).json({ error: 'Failed to stream audio segment from CDN.' });
+    }
+  });
+
+  // Portable JSON sync endpoints for Web & Android apps (zero SQL, pre-resolved stream URLs)
+  app.get('/api/tamil/saved-tracks', apiLimiter, async (_req, res) => {
+    try {
+      const tracks = savedStreamStore.listSavedStreams(1000);
+      const stats = savedStreamStore.getStats();
+      const auto = await getAutoPlaylists(false);
+      return res.json({
+        version: 1,
+        count: stats.count,
+        updatedAt: stats.updatedAt,
+        tracks,
+        playlists: savedStreamStore.hydratePlaylists(auto.playlists),
+      });
+    } catch (err) {
+      console.error('Saved tracks export error:', err);
+      return res.status(500).json({ error: 'Failed to export saved tracks.' });
+    }
+  });
+
+  app.post('/api/tamil/saved-tracks/import', apiLimiter, (req, res) => {
+    try {
+      const rawTracks = Array.isArray(req.body?.tracks) ? req.body.tracks : [];
+      if (rawTracks.length === 0) {
+        return res.status(400).json({ error: 'No valid tracks provided in import payload.' });
+      }
+      const outcome = savedStreamStore.importStreams(rawTracks);
+      savedStreamStore.flushNow();
+      return res.json({
+        ...outcome,
+        ...savedStreamStore.getStats(),
+      });
+    } catch (err) {
+      console.error('Saved tracks import error:', err);
+      return res.status(500).json({ error: 'Failed to import saved tracks.' });
+    }
+  });
+
+  // Resolve a playable official audio stream (M4A/MP3/GaanaPy HLS/JioSaavnPy AAC) for any Tamil catalog track on demand
   app.post('/api/tamil/resolve-audio', playLimiter, async (req, res) => {
     try {
       const title = sanitizeQueryParam(req.body?.title, 180);
       const artist = sanitizeQueryParam(req.body?.artist, 180);
       const album = sanitizeQueryParam(req.body?.album, 180);
+      const forceRefresh = Boolean(req.body?.forceRefresh);
       if (!title) {
         return res.status(400).json({ error: 'Song title is required.' });
       }
       const result = await resolveTamilSongAudioStream(
-        { title, artist: artist || undefined, album: album || undefined },
-        { repo: scraperRepo, engine: scraperEngine }
+        { title, artist: artist || undefined, album: album || undefined, forceRefresh },
+        { repo: scraperRepo, engine: scraperEngine, savedStore: savedStreamStore }
       );
       return res.json(result);
     } catch (err) {
       console.error('Audio resolve error:', err);
       return res.status(500).json({ error: 'Failed to resolve playable audio stream.' });
+    }
+  });
+
+  // Batch-resolve all tracks in a playlist so every song becomes immediately playable
+  app.post('/api/tamil/playlists/resolve-all', playLimiter, async (req, res) => {
+    try {
+      const rawSongs = Array.isArray(req.body?.songs) ? req.body.songs : [];
+      const sanitizedSongs = rawSongs
+        .slice(0, 40)
+        .map((s: unknown) => {
+          const item = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+          return {
+            id: sanitizeQueryParam(item.id, 120),
+            title: sanitizeQueryParam(item.title, 180),
+            artist: sanitizeQueryParam(item.artist, 180) || undefined,
+            album: sanitizeQueryParam(item.album, 180) || undefined,
+          };
+        })
+        .filter((s: { id: string; title: string }) => Boolean(s.id && s.title));
+
+      if (sanitizedSongs.length === 0) {
+        return res.json({ resolved: {} });
+      }
+
+      const resolved = await resolvePlaylistBatchAudio(
+        sanitizedSongs,
+        { repo: scraperRepo, engine: scraperEngine, savedStore: savedStreamStore },
+        { concurrency: 4, maxSongs: 40 }
+      );
+      return res.json({ resolved });
+    } catch (err) {
+      console.error('Batch playlist resolve error:', err);
+      return res.status(500).json({ error: 'Failed to resolve playlist audio tracks.' });
     }
   });
 
@@ -374,6 +521,11 @@ async function startServer() {
         // Ignore Vite close error during shutdown
       }
       httpServer.close(() => {
+        try {
+          savedStreamStore.flushNow();
+        } catch {
+          // Ignore saved stream flush error during shutdown
+        }
         try {
           closeDatabase();
         } catch {

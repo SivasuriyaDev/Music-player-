@@ -1,6 +1,11 @@
 export type TamilMood = 'kuthu' | 'melody' | 'romantic' | 'retro' | 'mass' | 'devotional';
 
-export type SongSourceType = 'spotify-catalog' | 'local-file' | 'custom-audio';
+export type SongSourceType =
+  | 'spotify-catalog'
+  | 'local-file'
+  | 'custom-audio'
+  | 'gaana-hls'
+  | 'jiosaavn-aac';
 
 export interface Song {
   id: string;
@@ -14,6 +19,7 @@ export interface Song {
   mood: TamilMood;
   imageUrl: string;
   streamUrl: string;
+  isHls?: boolean;
   spotifyTrackId?: string;
   spotifyUrl?: string;
   sourceType: SongSourceType;

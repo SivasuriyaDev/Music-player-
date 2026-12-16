@@ -215,7 +215,7 @@ export function HomeView({
                     className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0 h-full text-left pr-2 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                   >
                     <CoverArt
-                      src={pl.coverUrl}
+                      src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
                       alt={pl.name}
                       accentColor={pl.accentColor}
                       className="w-14 h-14 sm:w-16 sm:h-16 rounded-none shrink-0"
@@ -427,7 +427,7 @@ export function HomeView({
                     className="block w-full text-left"
                   >
                     <CoverArt
-                      src={pl.coverUrl}
+                      src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
                       alt={pl.name}
                       accentColor={pl.accentColor}
                       className="w-full aspect-square rounded-lg"

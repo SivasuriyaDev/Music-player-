@@ -1,5 +1,5 @@
-import { Heart, Play, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { Download, Heart, Play, Plus, Upload } from 'lucide-react';
+import { useRef, useState } from 'react';
 import type { Playlist, Song } from '../types/music';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
@@ -9,6 +9,7 @@ interface LibraryViewProps {
   customPlaylists: Playlist[];
   likedSongs: Song[];
   recentlyPlayed: Song[];
+  savedLinksCount?: number;
   currentSongId?: string | null;
   isPlaying: boolean;
   likedSongIds: Set<string>;
@@ -19,6 +20,8 @@ interface LibraryViewProps {
   onToggleLike: (song: Song) => void;
   onRequestAddToPlaylist: (song: Song) => void;
   onOpenAutoBuilder: () => void;
+  onExportAndroidSync?: () => void;
+  onImportAndroidSync?: (file: File) => void;
 }
 
 export function LibraryView({
@@ -26,6 +29,7 @@ export function LibraryView({
   customPlaylists,
   likedSongs,
   recentlyPlayed,
+  savedLinksCount = 0,
   currentSongId,
   isPlaying,
   likedSongIds,
@@ -36,8 +40,11 @@ export function LibraryView({
   onToggleLike,
   onRequestAddToPlaylist,
   onOpenAutoBuilder,
+  onExportAndroidSync,
+  onImportAndroidSync,
 }: LibraryViewProps) {
   const [filter, setFilter] = useState<'all' | 'spotify' | 'auto' | 'custom' | 'recent'>('all');
+  const syncInputRef = useRef<HTMLInputElement | null>(null);
 
   const combined = [...customPlaylists, ...autoPlaylists];
   const visiblePlaylists = combined.filter((pl) => {
@@ -49,22 +56,59 @@ export function LibraryView({
 
   return (
     <div className="space-y-5 sm:space-y-6 pb-8 sm:pb-10">
+      <input
+        ref={syncInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file && onImportAndroidSync) {
+            onImportAndroidSync(file);
+          }
+          e.target.value = '';
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Your Library</h1>
           <p className="mt-0.5 text-xs sm:text-sm text-zinc-400">
-            Saved Tamil playlists, automated mixes, liked songs, and history.
+            Saved Tamil playlists, automated mixes, liked songs, and {savedLinksCount > 0 ? `${savedLinksCount} cached playable links` : 'history'}.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenAutoBuilder}
-          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Auto-Mix</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onExportAndroidSync ? (
+            <button
+              type="button"
+              onClick={onExportAndroidSync}
+              title="Download saved playable links & playlists as JSON for Android app or backup"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#1DB954]" />
+              <span>Export JSON</span>
+            </button>
+          ) : null}
+          {onImportAndroidSync ? (
+            <button
+              type="button"
+              onClick={() => syncInputRef.current?.click()}
+              title="Import saved links & playlists from JSON backup"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#1DB954]" />
+              <span>Import JSON</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onOpenAutoBuilder}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Auto-Mix</span>
+          </button>
+        </div>
       </div>
 
       {/* Swipeable Mobile Filter Chips */}
@@ -138,7 +182,7 @@ export function LibraryView({
                   className="block w-full text-left"
                 >
                   <CoverArt
-                    src={pl.coverUrl}
+                    src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
                     alt={pl.name}
                     accentColor={pl.accentColor}
                     className="w-full aspect-square rounded-lg"

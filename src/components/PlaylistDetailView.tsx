@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Shuffle,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -36,8 +37,10 @@ interface PlaylistDetailViewProps {
   onDeletePlaylist?: (playlistId: string) => void;
   onRefreshPlaylist?: (playlist: Playlist) => void;
   onSyncConnector?: (playlistId: string) => void;
+  onMakeAllPlayable?: (playlist: Playlist) => void;
   refreshing?: boolean;
   syncingConnector?: boolean;
+  makingPlayable?: boolean;
 }
 
 export function PlaylistDetailView({
@@ -55,8 +58,10 @@ export function PlaylistDetailView({
   onDeletePlaylist,
   onRefreshPlaylist,
   onSyncConnector,
+  onMakeAllPlayable,
   refreshing = false,
   syncingConnector = false,
+  makingPlayable = false,
 }: PlaylistDetailViewProps) {
   const [copied, setCopied] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
@@ -107,7 +112,7 @@ export function PlaylistDetailView({
         }}
       >
         <CoverArt
-          src={playlist.coverUrl}
+          src={playlist.coverUrl || playlist.songs.find((s) => s.imageUrl)?.imageUrl}
           alt={playlist.name}
           accentColor={playlist.accentColor}
           className="w-48 h-48 sm:w-52 sm:h-52 mx-auto sm:mx-0 rounded-lg shadow-[0_12px_40px_rgba(0,0,0,0.65)] shrink-0"
@@ -137,11 +142,13 @@ export function PlaylistDetailView({
             <span className="text-white/75 font-mono-tabular">
               {playlist.songs.length} songs, {formatTotalPlaylistDuration(playlist.songs)}
             </span>
-            {localMatchedCount > 0 ? (
+            {localMatchedCount > 0 || playlist.songs.length > 0 ? (
               <>
                 <span aria-hidden="true" className="text-white/60">·</span>
                 <span className="text-[#1DB954] font-semibold font-mono-tabular">
-                  {localMatchedCount} verified audio
+                  {makingPlayable
+                    ? `Resolving (${localMatchedCount}/${playlist.songs.length} ready)...`
+                    : `${localMatchedCount}/${playlist.songs.length} playable`}
                 </span>
               </>
             ) : null}
@@ -159,7 +166,7 @@ export function PlaylistDetailView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-3 w-full sm:w-auto">
             {/* Secondary actions on left on mobile, right of Play on desktop */}
-            <div className="flex items-center gap-0.5 sm:gap-1.5 order-1 sm:order-2 min-w-0">
+            <div className="flex items-center gap-0.5 sm:gap-1.5 order-1 sm:order-2 min-w-0 flex-wrap">
               <button
                 type="button"
                 onClick={() => onAttachLocalFile()}
@@ -171,6 +178,20 @@ export function PlaylistDetailView({
                 <span className="hidden xs:inline sm:inline">Match Local</span>
                 <span className="sm:hidden">Local</span>
               </button>
+
+              {onMakeAllPlayable && playlist.songs.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={makingPlayable}
+                  onClick={() => onMakeAllPlayable(playlist)}
+                  aria-label="Make all songs in this playlist playable using JioSaavnPy, GaanaPy, and local sources"
+                  title="Resolve full-length JioSaavnPy & GaanaPy 320kbps audio for every track in this playlist"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  <Sparkles className={`w-4 h-4 shrink-0 ${makingPlayable ? 'animate-spin' : ''}`} />
+                  <span>{makingPlayable ? 'Making Playable...' : 'Make All Playable'}</span>
+                </button>
+              ) : null}
 
               {onSyncConnector ? (
                 <button

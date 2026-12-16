@@ -276,4 +276,88 @@ export const DEFAULT_SCRAPER_CONFIGS: ScraperConfig[] = [
     notes:
       'Strict MP3 & audio-only connector template for authorized HTML sources. Non-audio pages and links are automatically filtered out.',
   },
+  {
+    id: 'masstamilan_dev',
+    name: 'MassTamilan MP3 Songs (masstamilan.dev)',
+    enabled: true,
+    status: 'active',
+    version: '1.0.0',
+    baseUrl: 'https://masstamilan.dev',
+    mode: 'html',
+    strictAudioOnly: true,
+    audioFormats: ['mp3', 'm4a'],
+    headers: {
+      Accept: 'text/html,application/xhtml+xml',
+    },
+    search: {
+      method: 'GET',
+      path: '/tamil-songs/',
+      queryParameter: 'q',
+      pagination: {
+        type: 'page',
+        param: 'page',
+        startPage: 1,
+        maxPages: 500,
+      },
+    },
+    extraction: {
+      itemSelector: '.song-item, .album-box, tr.song-row, .track-item',
+      title: '.song-title, h3 a, .title a, a.song-name',
+      audioUrl: {
+        selector: 'a[href$=".mp3"], a[href$=".m4a"], .download-btn a, a.dl-link',
+        attr: 'href',
+        transform: 'url',
+      },
+      artist: '.artist, .singers',
+      album: '.album, .movie-name',
+      movie: '.movie, .album-title',
+      musicDirector: '.music-director, .composer',
+      releaseYear: {
+        selector: '.year, .date',
+        transform: 'year',
+      },
+      artwork: {
+        selector: 'img.cover, img.artwork, img',
+        attr: 'src',
+        transform: 'url',
+      },
+      sourceReference: {
+        selector: 'a.song-link, h3 a, a',
+        attr: 'href',
+        transform: 'url',
+      },
+      detailCrawl: {
+        linkSelector: '.album-list a, .movie-list a, .album-item a',
+        maxPages: 5,
+        pageAlbumSelector: '.breadcrumb li.active, h1.album-title',
+        pageMovieSelector: '.breadcrumb li.active, h1.album-title',
+        pageMusicDirectorSelector: {
+          selector: '.album-meta, .movie-meta',
+          regex: 'Music:\\s*(.+?)\\s*(?:Year:|Genre|$)',
+          transform: 'trim',
+        },
+        pageReleaseYearSelector: {
+          selector: '.album-meta, .movie-meta',
+          transform: 'year',
+        },
+        pageArtworkSelector: {
+          selector: '.album-thumb img, .movie-poster img',
+          attr: 'src',
+          transform: 'url',
+        },
+      },
+    },
+    timeoutMs: 10000,
+    retry: {
+      maxRetries: 1,
+      baseDelayMs: 500,
+    },
+    cacheTtlMs: 300000,
+    rateLimit: {
+      requestsPerMinute: 20,
+    },
+    respectRobotsTxt: true,
+    notes: 'Connected to MassTamilan MP3 source for automated Tamil song discovery, audio verification, and full-length playlist sync.',
+  },
 ];
+

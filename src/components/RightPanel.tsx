@@ -8,6 +8,7 @@ interface RightPanelProps {
   open: boolean;
   currentSong: Song | null;
   isPlaying: boolean;
+  isResolving?: boolean;
   queue: Song[];
   recentlyPlayed: Song[];
   likedSongIds: Set<string>;
@@ -23,6 +24,7 @@ interface RightPanelProps {
 export function RightPanel({
   open,
   currentSong,
+  isResolving = false,
   queue,
   recentlyPlayed,
   likedSongIds,
@@ -111,7 +113,7 @@ export function RightPanel({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto px-4 pb-5 space-y-4">
+      <div className="flex-1 overflow-y-auto px-4 pb-44 space-y-4">
         {tab === 'now' ? (
           currentSong ? (
             <>
@@ -154,20 +156,23 @@ export function RightPanel({
                 <div className="rounded-lg bg-[#242424] border border-white/[0.06] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#1DB954]">
-                      Multi-Source Scraper
+                      {isResolving ? 'Loading Full Track...' : 'Full Track Player'}
                     </span>
                   </div>
                   <p className="text-xs text-zinc-300 leading-relaxed">
-                    Search all enabled Scraper Studio sources for a full-length audio stream, or attach your local 320 kbps MP3/FLAC file.
+                    {isResolving
+                      ? `Fetching JioSaavnPy & GaanaPy 320 kbps Tamil audio for "${currentSong.title}"...`
+                      : 'Tap Play Full Song to stream via JioSaavnPy & GaanaPy 320 kbps, or attach your local 320 kbps MP3/FLAC file.'}
                   </p>
                   {onScrapeSong ? (
                     <button
                       type="button"
+                      disabled={isResolving}
                       onClick={() => onScrapeSong(currentSong)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] disabled:opacity-60 text-black text-xs font-bold transition-colors"
                     >
                       <PlugZap className="w-3.5 h-3.5" />
-                      <span>Search Multi-Source Scrapers</span>
+                      <span>{isResolving ? 'Loading...' : 'Play Full Song'}</span>
                     </button>
                   ) : null}
                   <div className="grid grid-cols-2 gap-2 pt-0.5">

@@ -2,6 +2,7 @@ import {
   Disc3,
   HardDriveUpload,
   Heart,
+  Loader2,
   Maximize2,
   PanelRight,
   Pause,
@@ -22,6 +23,7 @@ import { CoverArt } from './CoverArt';
 interface PlayerBarProps {
   currentSong: Song | null;
   isPlaying: boolean;
+  isResolving?: boolean;
   isShuffle: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
@@ -52,6 +54,7 @@ interface PlayerBarProps {
 export function PlayerBar({
   currentSong,
   isPlaying,
+  isResolving = false,
   isShuffle,
   repeatMode,
   isLiked,
@@ -139,10 +142,12 @@ export function PlayerBar({
                 <button
                   type="button"
                   onClick={onTogglePlay}
-                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                  aria-label={isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
                   className="w-11 h-11 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform"
                 >
-                  {hasAudio && isPlaying ? (
+                  {isResolving ? (
+                    <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
+                  ) : hasAudio && isPlaying ? (
                     <Pause className="w-5 h-5 fill-current" />
                   ) : (
                     <Play className="w-5 h-5 fill-current ml-0.5" />
@@ -273,11 +278,13 @@ export function PlayerBar({
               type="button"
               onClick={onTogglePlay}
               disabled={!currentSong}
-              aria-label={!currentSong ? 'Play' : isPlaying ? 'Pause' : 'Play'}
-              title={!currentSong ? 'Play' : isPlaying ? 'Pause' : 'Play'}
+              aria-label={!currentSong ? 'Play' : isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
+              title={!currentSong ? 'Play' : isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
               className="w-8 h-8 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center disabled:opacity-35 transition-transform"
             >
-              {hasAudio && isPlaying ? (
+              {isResolving ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : hasAudio && isPlaying ? (
                 <Pause className="w-4 h-4 fill-current" />
               ) : (
                 <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -325,26 +332,33 @@ export function PlayerBar({
           </div>
 
           {currentSong && !hasAudio ? (
-            <div className="flex items-center gap-3">
-              {onScrapeSong ? (
+            isResolving ? (
+              <div className="flex items-center gap-2 text-[11px] font-medium text-[#1DB954]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Loading full Tamil song...</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3">
+                {onScrapeSong ? (
+                  <button
+                    type="button"
+                    onClick={() => onScrapeSong(currentSong)}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1DB954] hover:text-[#1ED760] transition-colors"
+                  >
+                    <PlugZap className="w-3.5 h-3.5" />
+                    <span>Play Full Song</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => onScrapeSong(currentSong)}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1DB954] hover:text-[#1ED760] transition-colors"
+                  onClick={() => onAttachLocalFile(currentSong)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#B3B3B3] hover:text-white transition-colors"
                 >
-                  <PlugZap className="w-3.5 h-3.5" />
-                  <span>Search Multi-Source</span>
+                  <HardDriveUpload className="w-3.5 h-3.5" />
+                  <span>Attach Local MP3 ({formatDuration(effectiveDuration)})</span>
                 </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => onAttachLocalFile(currentSong)}
-                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#B3B3B3] hover:text-white transition-colors"
-              >
-                <HardDriveUpload className="w-3.5 h-3.5" />
-                <span>Attach Local MP3 ({formatDuration(effectiveDuration)})</span>
-              </button>
-            </div>
+              </div>
+            )
           ) : (
             <div className="w-full flex items-center gap-2">
               <span className="font-mono-tabular text-[11px] text-[#B3B3B3] w-9 text-right">

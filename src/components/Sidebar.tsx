@@ -218,7 +218,7 @@ export function Sidebar({
                 }`}
               >
                 <CoverArt
-                  src={pl.coverUrl}
+                  src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
                   alt={pl.name}
                   accentColor={pl.accentColor}
                   className="w-11 h-11 rounded"
@@ -251,7 +251,7 @@ export function Sidebar({
                 }`}
               >
                 <CoverArt
-                  src={pl.coverUrl}
+                  src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
                   alt={pl.name}
                   accentColor={pl.accentColor}
                   className="w-11 h-11 rounded"
