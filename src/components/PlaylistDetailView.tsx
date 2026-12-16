@@ -1,19 +1,21 @@
 import {
+  ArrowDownCircle,
   Check,
+  CheckCircle2,
   Copy,
-  Download,
-  HardDriveUpload,
+  FileDown,
+  Loader2,
   Pause,
   Play,
-  PlugZap,
   RefreshCw,
   Search,
   Shuffle,
-  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { Playlist, Song } from '../types/music';
+import { formatOfflineBytes, type PlaylistDownloadProgress } from '../utils/offlineStore';
 import {
   formatTotalPlaylistDuration,
   generateM3UPlaylist,
@@ -28,19 +30,24 @@ interface PlaylistDetailViewProps {
   currentSongId?: string | null;
   isPlaying: boolean;
   likedSongIds: Set<string>;
+  isPlaylistDownloaded: boolean;
+  offlinePlaylistSizeBytes?: number;
+  playlistDownloadProgress: PlaylistDownloadProgress | null;
+  isSongDownloaded: (song: Song) => boolean;
+  downloadingSongIds: Set<string>;
+  onDownloadPlaylist: (playlist: Playlist) => void;
+  onCancelPlaylistDownload: () => void;
+  onDeleteOfflinePlaylist: (playlistId: string, name: string) => void;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onPlayPlaylist: (playlist: Playlist, shuffle?: boolean) => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onToggleLike: (song: Song) => void;
   onRequestAddToPlaylist: (song: Song) => void;
-  onAttachLocalFile: (song?: Song) => void;
   onSelectArtist?: (artistName: string) => void;
   onDeletePlaylist?: (playlistId: string) => void;
   onRefreshPlaylist?: (playlist: Playlist) => void;
-  onSyncConnector?: (playlistId: string) => void;
-  onMakeAllPlayable?: (playlist: Playlist) => void;
   refreshing?: boolean;
-  syncingConnector?: boolean;
-  makingPlayable?: boolean;
 }
 
 export function PlaylistDetailView({
@@ -49,19 +56,24 @@ export function PlaylistDetailView({
   currentSongId,
   isPlaying,
   likedSongIds,
+  isPlaylistDownloaded,
+  offlinePlaylistSizeBytes = 0,
+  playlistDownloadProgress,
+  isSongDownloaded,
+  downloadingSongIds,
+  onDownloadPlaylist,
+  onCancelPlaylistDownload,
+  onDeleteOfflinePlaylist,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onPlayPlaylist,
   onPlaySong,
   onToggleLike,
   onRequestAddToPlaylist,
-  onAttachLocalFile,
   onSelectArtist,
   onDeletePlaylist,
   onRefreshPlaylist,
-  onSyncConnector,
-  onMakeAllPlayable,
   refreshing = false,
-  syncingConnector = false,
-  makingPlayable = false,
 }: PlaylistDetailViewProps) {
   const [copied, setCopied] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
@@ -74,7 +86,7 @@ export function PlaylistDetailView({
       )
     : playlist.songs;
 
-  const localMatchedCount = playlist.songs.filter((s) => Boolean(s.streamUrl)).length;
+  const isDownloadingThis = playlistDownloadProgress?.playlistId === playlist.id;
   const isThisPlaylistPlaying =
     isPlaying && Boolean(currentSongId) && playlist.songs.some((s) => s.id === currentSongId);
 
@@ -102,11 +114,16 @@ export function PlaylistDetailView({
     }
   };
 
+  const dlPercent =
+    isDownloadingThis && playlistDownloadProgress.total > 0
+      ? Math.round((playlistDownloadProgress.completed / playlistDownloadProgress.total) * 100)
+      : 0;
+
   return (
     <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6 pb-8 sm:pb-10">
-      {/* Spotify Android Centered Artwork / Desktop Side-by-Side Gradient Hero */}
+      {/* Spotify Mobile Centered Artwork / Desktop Side-by-Side Gradient Hero */}
       <header
-        className="px-4 sm:px-6 pt-5 sm:pt-8 pb-5 sm:pb-6 flex flex-col sm:flex-row sm:items-end gap-5 sm:gap-6"
+        className="px-4 sm:px-6 pt-5 sm:pt-8 pb-5 sm:pb-6 flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6"
         style={{
           background: `linear-gradient(180deg, ${playlist.accentColor}66 0%, ${playlist.accentColor}26 65%, rgba(18,18,18,0.95) 100%)`,
         }}
@@ -115,7 +132,7 @@ export function PlaylistDetailView({
           src={playlist.coverUrl || playlist.songs.find((s) => s.imageUrl)?.imageUrl}
           alt={playlist.name}
           accentColor={playlist.accentColor}
-          className="w-48 h-48 sm:w-52 sm:h-52 mx-auto sm:mx-0 rounded-lg shadow-[0_12px_40px_rgba(0,0,0,0.65)] shrink-0"
+          className="w-44 h-44 sm:w-52 sm:h-52 mx-auto sm:mx-0 rounded-lg shadow-[0_12px_40px_rgba(0,0,0,0.65)] shrink-0"
         />
         <div className="flex-1 min-w-0">
           <p className="hidden sm:block text-xs font-medium text-white/90">
@@ -142,13 +159,14 @@ export function PlaylistDetailView({
             <span className="text-white/75 font-mono-tabular">
               {playlist.songs.length} songs, {formatTotalPlaylistDuration(playlist.songs)}
             </span>
-            {localMatchedCount > 0 || playlist.songs.length > 0 ? (
+            {isPlaylistDownloaded ? (
               <>
                 <span aria-hidden="true" className="text-white/60">·</span>
-                <span className="text-[#1DB954] font-semibold font-mono-tabular">
-                  {makingPlayable
-                    ? `Resolving (${localMatchedCount}/${playlist.songs.length} ready)...`
-                    : `${localMatchedCount}/${playlist.songs.length} playable`}
+                <span className="inline-flex items-center gap-1 text-[#1DB954] font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Downloaded{offlinePlaylistSizeBytes > 0 ? ` (${formatOfflineBytes(offlinePlaylistSizeBytes)})` : ''}
+                  </span>
                 </span>
               </>
             ) : null}
@@ -166,46 +184,48 @@ export function PlaylistDetailView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-3 w-full sm:w-auto">
             {/* Secondary actions on left on mobile, right of Play on desktop */}
-            <div className="flex items-center gap-0.5 sm:gap-1.5 order-1 sm:order-2 min-w-0 flex-wrap">
-              <button
-                type="button"
-                onClick={() => onAttachLocalFile()}
-                aria-label="Match local 320kbps MP3 files"
-                title="Load Local 320kbps MP3s"
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-              >
-                <HardDriveUpload className="w-4 h-4 text-[#1DB954] shrink-0" />
-                <span className="hidden xs:inline sm:inline">Match Local</span>
-                <span className="sm:hidden">Local</span>
-              </button>
-
-              {onMakeAllPlayable && playlist.songs.length > 0 ? (
+            <div className="flex items-center gap-1 sm:gap-1.5 order-1 sm:order-2 min-w-0 flex-wrap">
+              {isDownloadingThis ? (
+                <div className="inline-flex items-center gap-1.5 px-3 min-h-[42px] rounded-full bg-white/10 text-white text-xs font-semibold">
+                  <Loader2 className="w-4 h-4 text-[#1DB954] animate-spin shrink-0" />
+                  <span className="font-mono-tabular">
+                    {playlistDownloadProgress.completed}/{playlistDownloadProgress.total}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onCancelPlaylistDownload}
+                    aria-label="Cancel playlist download"
+                    className="ml-1 p-1 rounded-full hover:bg-white/15 text-zinc-300 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : isPlaylistDownloaded ? (
                 <button
                   type="button"
-                  disabled={makingPlayable}
-                  onClick={() => onMakeAllPlayable(playlist)}
-                  aria-label="Make all songs in this playlist playable using JioSaavnPy, GaanaPy, and local sources"
-                  title="Resolve full-length JioSaavnPy & GaanaPy 320kbps audio for every track in this playlist"
-                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                  onClick={() => onDeleteOfflinePlaylist(playlist.id, playlist.name)}
+                  aria-label={`Delete offline download for ${playlist.name}`}
+                  title="Remove offline download"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3 rounded-full bg-[#1DB954]/15 hover:bg-red-500/20 border border-[#1DB954]/40 hover:border-red-400/50 text-[#1DB954] hover:text-red-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 group"
                 >
-                  <Sparkles className={`w-4 h-4 shrink-0 ${makingPlayable ? 'animate-spin' : ''}`} />
-                  <span>{makingPlayable ? 'Making Playable...' : 'Make All Playable'}</span>
+                  <CheckCircle2 className="w-4 h-4 shrink-0 group-hover:hidden" />
+                  <Trash2 className="w-4 h-4 shrink-0 hidden group-hover:block" />
+                  <span className="group-hover:hidden">Downloaded</span>
+                  <span className="hidden group-hover:inline">Delete Download</span>
                 </button>
-              ) : null}
-
-              {onSyncConnector ? (
+              ) : (
                 <button
                   type="button"
-                  disabled={syncingConnector}
-                  onClick={() => onSyncConnector(playlist.id)}
-                  aria-label="Find, verify, and sync audio download links for this playlist"
-                  title="Find audio download links across all enabled Scraper Studio sources, verify them, and sync playable songs"
-                  className="min-h-[44px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-full bg-[#1DB954]/20 hover:bg-[#1DB954]/30 border border-[#1DB954]/40 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  disabled={playlist.songs.length === 0 || Boolean(playlistDownloadProgress)}
+                  onClick={() => onDownloadPlaylist(playlist)}
+                  aria-label={`Download all tracks in ${playlist.name} for offline play`}
+                  title="Download full playlist for offline playback"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
-                  <PlugZap className={`w-4 h-4 text-[#1DB954] shrink-0 ${syncingConnector ? 'animate-pulse' : ''}`} />
-                  <span>{syncingConnector ? 'Verifying & Syncing...' : 'Find, Verify & Sync'}</span>
+                  <ArrowDownCircle className="w-4 h-4 text-[#1DB954] shrink-0" />
+                  <span>Download</span>
                 </button>
-              ) : null}
+              )}
 
               {playlist.isAuto && onRefreshPlaylist ? (
                 <button
@@ -239,7 +259,7 @@ export function PlaylistDetailView({
                 title="Export M3U"
                 className="w-10 h-10 sm:w-11 sm:h-11 rounded-full text-zinc-300 hover:text-white flex items-center justify-center transition-colors disabled:opacity-40 shrink-0"
               >
-                <Download className="w-[18px] h-[18px]" />
+                <FileDown className="w-[18px] h-[18px]" />
               </button>
 
               {isCustom && onDeletePlaylist ? (
@@ -299,12 +319,34 @@ export function PlaylistDetailView({
           </div>
         </div>
 
+        {/* Live Offline Download Progress Bar */}
+        {isDownloadingThis ? (
+          <div className="rounded-xl bg-[#1E1E1E] border border-[#1DB954]/30 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-white font-medium truncate pr-2">
+                Downloading for offline{playlistDownloadProgress.currentTitle ? ` · ${playlistDownloadProgress.currentTitle}` : '...'}
+              </span>
+              <span className="text-[#1DB954] font-mono-tabular shrink-0">{dlPercent}%</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-[#1DB954] transition-[width] duration-200"
+                style={{ width: `${dlPercent}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
+
         {/* Clean Spotify Track List */}
         <TrackTable
           songs={visibleSongs}
           currentSongId={currentSongId}
           isPlaying={isPlaying}
           likedSongIds={likedSongIds}
+          isSongDownloaded={isSongDownloaded}
+          downloadingSongIds={downloadingSongIds}
+          onDownloadSong={onDownloadSong}
+          onDeleteOfflineSong={onDeleteOfflineSong}
           onPlaySong={onPlaySong}
           onToggleLike={onToggleLike}
           onRequestAddToPlaylist={onRequestAddToPlaylist}

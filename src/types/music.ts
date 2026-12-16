@@ -94,9 +94,7 @@ export type ActiveView =
   | 'playlist'
   | 'liked'
   | 'library'
-  | 'artist'
-  | 'local'
-  | 'scrapers';
+  | 'artist';
 
 export interface CustomMp3Input {
   title: string;

@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Disc3,
-  HardDrive,
   Heart,
   Home,
   Library,
@@ -18,36 +17,41 @@ import { ArtistView } from './components/ArtistView';
 import { CoverArt } from './components/CoverArt';
 import { FullScreenPlayer } from './components/FullScreenPlayer';
 import { HomeView, type HomeTab } from './components/HomeView';
-import { LibraryView } from './components/LibraryView';
-import { LocalAudioView } from './components/LocalAudioView';
-import { AddMp3Modal, AddToPlaylistModal, AutoPlaylistModal } from './components/Modals';
+import { LibraryView, type LibraryFilter } from './components/LibraryView';
+import { AddToPlaylistModal, AutoPlaylistModal } from './components/Modals';
 import { MusicPlayerView } from './components/MusicPlayerView';
 import { PlayerBar } from './components/PlayerBar';
 import { PlaylistDetailView } from './components/PlaylistDetailView';
 import { RightPanel } from './components/RightPanel';
-import { ScraperDashboardView } from './components/ScraperDashboardView';
 import { SearchView } from './components/SearchView';
 import { Sidebar } from './components/Sidebar';
 import { SpotifyDirectoryView } from './components/SpotifyDirectoryView';
 import { TrackTable } from './components/TrackTable';
 import type {
   ActiveView,
-  CustomMp3Input,
   Playlist,
   RepeatMode,
   Song,
   SpotifyDirectoryItem,
 } from './types/music';
-import type { ExtractedMetadataRecord, SongMatchCandidate } from './types/scraper';
+import {
+  buildOfflineTrackKey,
+  clearAllOfflineDownloads,
+  createOfflineHlsLoaderClass,
+  deleteOfflinePlaylist,
+  deleteOfflineTrack,
+  downloadPlaylistForOffline,
+  downloadSongForOffline,
+  getOfflineTrackPlayback,
+  listOfflineSnapshot,
+  type OfflineSnapshot,
+  type PlaylistDownloadProgress,
+} from './utils/offlineStore';
 import { readJsonSafe } from './utils/safeFetchJson';
 import {
-  classifyTamilMood,
-  detectAudioQualityLabel,
   formatTotalPlaylistDuration,
   isPreviewStreamUrl,
-  mergeLocalAudioWithCatalog,
   preferTrackArtwork,
-  sanitizeHttpUrl,
 } from './utils/tamilPlaylistEngine';
 
 const CUSTOM_PLAYLISTS_KEY = 'isaistream_custom_playlists_v1';
@@ -69,20 +73,6 @@ interface SavedStreamBinding {
   savedAt?: string;
 }
 
-function buildClientTrackKey(title?: string, artist?: string): string {
-  const cleanTitle = (title || '')
-    .toLowerCase()
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-  const primaryArtist = (artist || '')
-    .split(/,|&|\bfeat\.?\b|\bft\.?\b|\|/i)[0]
-    ?.toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim() ?? '';
-  return cleanTitle ? `${cleanTitle}::${primaryArtist}` : '';
-}
-
 interface ArtistProfileData {
   name: string;
   tracks: Song[];
@@ -96,9 +86,19 @@ interface NavEntry {
   searchQuery?: string;
 }
 
-interface ManualAudioBinding {
-  streamUrl: string;
-  bitrateLabel: string;
+function buildClientTrackKey(title?: string, artist?: string): string {
+  const cleanTitle = (title || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const primaryArtist =
+    (artist || '')
+      .split(/,|&|\bfeat\.?\b|\bft\.?\b|\|/i)[0]
+      ?.toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim() ?? '';
+  return cleanTitle ? `${cleanTitle}::${primaryArtist}` : '';
 }
 
 function isBrokenPlaceholderUrl(url?: string | null): boolean {
@@ -129,7 +129,7 @@ function stripPreviewStream(song: Song): Song {
     streamUrl: '',
     isPreview: false,
     sourceType: 'spotify-catalog',
-    sourceLabel: 'Full Track Ready',
+    sourceLabel: 'Tamil Track',
   };
 }
 
@@ -143,8 +143,16 @@ function loadStoredJson<T>(key: string, fallback: T): T {
   }
 }
 
+const EMPTY_OFFLINE_SNAPSHOT: OfflineSnapshot = {
+  tracks: [],
+  playlists: [],
+  downloadedTrackKeys: new Set(),
+  downloadedSongIds: new Set(),
+  downloadedPlaylistIds: new Set(),
+  totalBytes: 0,
+};
+
 export default function App() {
-  // Real browser-style history stack for Spotify-like < Back and > Forward navigation
   const [navState, setNavState] = useState<{ entries: NavEntry[]; index: number }>({
     entries: [{ view: 'home', playlistId: null }],
     index: 0,
@@ -157,11 +165,10 @@ export default function App() {
   const canGoForward = navState.index < navState.entries.length - 1;
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
-  const quickFileInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingAttachSongRef = useRef<Song | null>(null);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [homeTab, setHomeTab] = useState<HomeTab>('all');
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
 
   const [autoPlaylists, setAutoPlaylists] = useState<Playlist[]>([]);
   const [featuredSongs, setFeaturedSongs] = useState<Song[]>([]);
@@ -185,8 +192,6 @@ export default function App() {
   const [recentlyPlayed, setRecentlyPlayed] = useState<Song[]>(() =>
     loadStoredJson<Song[]>(RECENT_SONGS_KEY, []).map(stripPreviewStream)
   );
-  const [localSongs, setLocalSongs] = useState<Song[]>([]);
-  const [manualBindings, setManualBindings] = useState<Record<string, ManualAudioBinding>>({});
   const [resolvedAudioBindings, setResolvedAudioBindings] = useState<
     Record<string, SavedStreamBinding>
   >(() => {
@@ -202,7 +207,6 @@ export default function App() {
       ) {
         continue;
       }
-      // Expire Gaana HLS bindings older than 2 hours in localStorage so fresh tokens get fetched when needed
       if (val.playbackType === 'gaana-hls' && val.savedAt) {
         const ageMs = Date.now() - Date.parse(val.savedAt);
         if (!Number.isFinite(ageMs) || ageMs > 2 * 60 * 60 * 1000) continue;
@@ -211,10 +215,16 @@ export default function App() {
     }
     return clean;
   });
+
+  // Offline downloads state (IndexedDB-backed)
+  const [offlineSnapshot, setOfflineSnapshot] = useState<OfflineSnapshot>(EMPTY_OFFLINE_SNAPSHOT);
+  const [downloadingSongIds, setDownloadingSongIds] = useState<Set<string>>(new Set());
+  const [playlistDownloadProgress, setPlaylistDownloadProgress] =
+    useState<PlaylistDownloadProgress | null>(null);
+  const playlistDownloadAbortRef = useRef<AbortController | null>(null);
+
   const [resolvingSongId, setResolvingSongId] = useState<string | null>(null);
-  const [makingPlayablePlaylistId, setMakingPlayablePlaylistId] = useState<string | null>(null);
   const playSeqRef = useRef(0);
-  const didAutoSyncConnectorsRef = useRef(false);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -227,9 +237,12 @@ export default function App() {
   const [artistProfile, setArtistProfile] = useState<ArtistProfileData | null>(null);
   const [artistLoading, setArtistLoading] = useState(false);
 
-  // Shared Audio Engine (HTML5 <audio> + HLS.js for GaanaPy 320 kbps) & Panels state
+  // Shared Audio Engine (HTML5 <audio> + HLS.js + Offline IndexedDB Blobs/HLS)
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const offlineCleanupRef = useRef<(() => void) | null>(null);
+  const hlsRecoveryAttemptedRef = useRef<Set<string>>(new Set());
+
   const [queue, setQueue] = useState<Song[]>([]);
   const [currentSong, setCurrentSong] = useState<Song | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -247,10 +260,8 @@ export default function App() {
 
   // Modals & toast
   const [autoBuilderOpen, setAutoBuilderOpen] = useState(false);
-  const [addMp3Open, setAddMp3Open] = useState(false);
   const [songToAdd, setSongToAdd] = useState<Song | null>(null);
   const [refreshingPlaylistId, setRefreshingPlaylistId] = useState<string | null>(null);
-  const [syncingConnectors, setSyncingConnectors] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -264,26 +275,39 @@ export default function App() {
     }, 3400);
   }, []);
 
-  // Merge user's local 320kbps/Lossless audio files and auto-resolved full-track streams
-  const resolveSongsWithLocal = useCallback(
+  const refreshOfflineSnapshot = useCallback(async () => {
+    const snap = await listOfflineSnapshot();
+    setOfflineSnapshot(snap);
+    return snap;
+  }, []);
+
+  useEffect(() => {
+    void refreshOfflineSnapshot();
+  }, [refreshOfflineSnapshot]);
+
+  const isSongDownloaded = useCallback(
+    (song?: Song | null): boolean => {
+      if (!song) return false;
+      if (offlineSnapshot.downloadedSongIds.has(song.id)) return true;
+      const tk = buildOfflineTrackKey(song.title, song.artist, song.id);
+      return Boolean(tk && offlineSnapshot.downloadedTrackKeys.has(tk));
+    },
+    [offlineSnapshot]
+  );
+
+  const isTrackPlayable = useCallback(
+    (song?: Song | null): boolean => {
+      return Boolean(song && (song.streamUrl || isSongDownloaded(song)));
+    },
+    [isSongDownloaded]
+  );
+
+  const resolveSongsWithCache = useCallback(
     (songs: Song[]): Song[] => {
-      const merged = localSongs.length > 0 ? mergeLocalAudioWithCatalog(songs, localSongs) : songs;
-      return merged.map((song) => {
+      return songs.map((song) => {
         const trackKey = buildClientTrackKey(song.title, song.artist);
         const resolved =
           resolvedAudioBindings[song.id] ?? (trackKey ? resolvedAudioBindings[trackKey] : undefined);
-        const manual = manualBindings[song.id];
-        if (manual) {
-          return {
-            ...song,
-            streamUrl: manual.streamUrl,
-            sourceType: 'local-file',
-            sourceLabel: 'Local Full Track',
-            bitrateLabel: manual.bitrateLabel,
-            isPreview: false,
-            imageUrl: preferTrackArtwork(song.imageUrl, resolved?.imageUrl),
-          };
-        }
         if (song.streamUrl && !isBrokenPlaceholderUrl(song.streamUrl)) {
           const upgradedImg = preferTrackArtwork(song.imageUrl, resolved?.imageUrl);
           return upgradedImg !== song.imageUrl ? { ...song, imageUrl: upgradedImg } : song;
@@ -305,90 +329,69 @@ export default function App() {
         };
       });
     },
-    [localSongs, manualBindings, resolvedAudioBindings]
+    [resolvedAudioBindings]
   );
 
   const resolveSingleSong = useCallback(
     (song: Song | null): Song | null => {
       if (!song) return null;
-      return resolveSongsWithLocal([song])[0] ?? song;
+      return resolveSongsWithCache([song])[0] ?? song;
     },
-    [resolveSongsWithLocal]
+    [resolveSongsWithCache]
   );
 
   const resolvedFeaturedSongs = useMemo(
-    () => resolveSongsWithLocal(featuredSongs),
-    [featuredSongs, resolveSongsWithLocal]
+    () => resolveSongsWithCache(featuredSongs),
+    [featuredSongs, resolveSongsWithCache]
   );
 
   const resolvedAutoPlaylists = useMemo(
-    () => autoPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithLocal(pl.songs) })),
-    [autoPlaylists, resolveSongsWithLocal]
+    () => autoPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) })),
+    [autoPlaylists, resolveSongsWithCache]
   );
 
   const resolvedCustomPlaylists = useMemo(
-    () => customPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithLocal(pl.songs) })),
-    [customPlaylists, resolveSongsWithLocal]
+    () => customPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) })),
+    [customPlaylists, resolveSongsWithCache]
   );
 
   const resolvedDirectoryPlaylists = useMemo(
-    () => directoryPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithLocal(pl.songs) })),
-    [directoryPlaylists, resolveSongsWithLocal]
+    () => directoryPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) })),
+    [directoryPlaylists, resolveSongsWithCache]
   );
 
   const resolvedSearchResults = useMemo(
-    () => resolveSongsWithLocal(searchResults),
-    [searchResults, resolveSongsWithLocal]
+    () => resolveSongsWithCache(searchResults),
+    [searchResults, resolveSongsWithCache]
   );
 
   const resolvedLikedSongs = useMemo(
-    () => resolveSongsWithLocal(likedSongs),
-    [likedSongs, resolveSongsWithLocal]
+    () => resolveSongsWithCache(likedSongs),
+    [likedSongs, resolveSongsWithCache]
   );
 
   const resolvedRecentlyPlayed = useMemo(
-    () => resolveSongsWithLocal(recentlyPlayed),
-    [recentlyPlayed, resolveSongsWithLocal]
+    () => resolveSongsWithCache(recentlyPlayed),
+    [recentlyPlayed, resolveSongsWithCache]
   );
 
   const resolvedArtistProfile = useMemo(
     () =>
       artistProfile
-        ? { ...artistProfile, tracks: resolveSongsWithLocal(artistProfile.tracks) }
+        ? { ...artistProfile, tracks: resolveSongsWithCache(artistProfile.tracks) }
         : null,
-    [artistProfile, resolveSongsWithLocal]
+    [artistProfile, resolveSongsWithCache]
   );
 
   const resolvedQueue = useMemo(
-    () => resolveSongsWithLocal(queue),
-    [queue, resolveSongsWithLocal]
+    () => resolveSongsWithCache(queue),
+    [queue, resolveSongsWithCache]
   );
 
   const resolvedCurrentSong = useMemo(
     () => resolveSingleSong(currentSong),
     [currentSong, resolveSingleSong]
   );
-
-  const matchedCatalogCount = useMemo(() => {
-    const seen = new Set<string>();
-    const pool = [
-      ...resolvedFeaturedSongs,
-      ...resolvedAutoPlaylists.flatMap((p) => p.songs),
-      ...resolvedDirectoryPlaylists.flatMap((p) => p.songs),
-      ...resolvedCustomPlaylists.flatMap((p) => p.songs),
-    ];
-    for (const s of pool) {
-      if (s.streamUrl && s.spotifyTrackId) {
-        seen.add(s.id);
-      }
-    }
-    return seen.size;
-  }, [
-    resolvedFeaturedSongs,
-    resolvedAutoPlaylists,
-    resolvedDirectoryPlaylists,
-    resolvedCustomPlaylists,
-  ]);
 
   const recordRecentSong = useCallback((song: Song) => {
     setRecentlyPlayed((prev) => {
@@ -417,17 +420,15 @@ export default function App() {
     });
   }, []);
 
-  // Scroll main viewport to top on navigation changes
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
   }, [navState.index, activeView, selectedPlaylistId]);
 
-  // Persist user collections (never store temporary blob URLs in localStorage)
   useEffect(() => {
     try {
       window.localStorage.setItem(CUSTOM_PLAYLISTS_KEY, JSON.stringify(customPlaylists));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [customPlaylists]);
 
@@ -435,7 +436,7 @@ export default function App() {
     try {
       window.localStorage.setItem(LIKED_SONGS_KEY, JSON.stringify(likedSongs));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [likedSongs]);
 
@@ -443,7 +444,7 @@ export default function App() {
     try {
       window.localStorage.setItem(RECENT_SONGS_KEY, JSON.stringify(recentlyPlayed));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [recentlyPlayed]);
 
@@ -452,15 +453,90 @@ export default function App() {
       const entries = Object.entries(resolvedAudioBindings).slice(-800);
       window.localStorage.setItem(SAVED_STREAMS_KEY, JSON.stringify(Object.fromEntries(entries)));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [resolvedAudioBindings]);
 
-  // Sync HTML5 <audio> & HLS.js engine with resolvedCurrentSong and isPlaying
+  const fetchResolvedAudioForSong = useCallback(async (song: Song, forceRefresh = false) => {
+    try {
+      const res = await fetch('/api/tamil/resolve-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+          forceRefresh,
+        }),
+      });
+      if (!res.ok) return { binding: null };
+      const data = await readJsonSafe<{
+        found?: boolean;
+        playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
+        streamUrl?: string | null;
+        isHls?: boolean;
+        durationSec?: number | null;
+        audioFormat?: string | null;
+        artwork?: string | null;
+      }>(res);
+      if (!data.found) {
+        return { binding: null };
+      }
+
+      const hasDirectStream =
+        Boolean(data.streamUrl) &&
+        !isPreviewStreamUrl(data.streamUrl) &&
+        !isBrokenPlaceholderUrl(data.streamUrl);
+
+      if (!hasDirectStream) {
+        return { binding: null };
+      }
+
+      const isGaana =
+        data.playbackType === 'gaana-hls' ||
+        Boolean(data.isHls) ||
+        Boolean(data.streamUrl?.startsWith('/api/tamil/gaana-hls'));
+      const isJioSaavn = !isGaana && data.playbackType === 'jiosaavn-aac';
+      const resolvedPlaybackType: 'gaana-hls' | 'jiosaavn-aac' | 'direct-audio' = isGaana
+        ? 'gaana-hls'
+        : isJioSaavn
+          ? 'jiosaavn-aac'
+          : 'direct-audio';
+
+      const binding: SavedStreamBinding = {
+        playbackType: resolvedPlaybackType,
+        streamUrl: data.streamUrl!,
+        isHls: isGaana,
+        durationSec: typeof data.durationSec === 'number' ? data.durationSec : undefined,
+        sourceLabel: 'High Quality Audio',
+        bitrateLabel: data.audioFormat || '320 kbps AAC',
+        imageUrl: data.artwork || undefined,
+        isPreview: false,
+        title: song.title,
+        artist: song.artist,
+        savedAt: new Date().toISOString(),
+      };
+
+      const trackKey = buildClientTrackKey(song.title, song.artist);
+      setResolvedAudioBindings((prev) => ({
+        ...prev,
+        [song.id]: binding,
+        ...(trackKey ? { [trackKey]: binding } : {}),
+      }));
+      return { binding };
+    } catch {
+      return { binding: null };
+    }
+  }, []);
+
+  // Sync HTML5 <audio> & HLS.js + Offline IndexedDB Playback Engine
+  const currentSongIsOffline = isSongDownloaded(resolvedCurrentSong);
+
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !resolvedCurrentSong) return;
 
+    let cancelled = false;
     setAudioError(null);
     setCurrentTime(0);
     setDuration(resolvedCurrentSong.durationSec || 0);
@@ -469,93 +545,226 @@ export default function App() {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
-
-    if (!resolvedCurrentSong.streamUrl) {
-      audio.pause();
-      if (audio.hasAttribute('src')) {
-        audio.removeAttribute('src');
-        audio.load();
-      }
-      return;
+    if (offlineCleanupRef.current) {
+      offlineCleanupRef.current();
+      offlineCleanupRef.current = null;
     }
 
-    const useHls = isHlsSong(resolvedCurrentSong);
-    if (useHls && Hls.isSupported()) {
-      audio.pause();
-      if (audio.hasAttribute('src')) {
-        audio.removeAttribute('src');
-        audio.load();
+    const startPlayback = async () => {
+      // 1. Offline IndexedDB storage ALWAYS takes priority (zero network calls!)
+      const offline = await getOfflineTrackPlayback(resolvedCurrentSong);
+      if (cancelled) {
+        offline?.cleanup();
+        return;
       }
-      const hls = new Hls({
-        enableWorker: false,
-        startLevel: -1,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(resolvedCurrentSong.streamUrl);
-      hls.attachMedia(audio);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (isPlayingRef.current) {
-          audio.play().catch((err) => {
-            if (err?.name === 'NotAllowedError') {
-              setIsPlaying(false);
+
+      if (offline) {
+        offlineCleanupRef.current = offline.cleanup;
+
+        if (offline.kind === 'blob' && offline.objectUrl) {
+          audio.src = offline.objectUrl;
+          audio.load();
+          if (isPlayingRef.current) {
+            audio.play().catch((err) => {
+              if (err?.name === 'NotAllowedError') setIsPlaying(false);
+            });
+          }
+          return;
+        }
+
+        if (
+          offline.kind === 'hls' &&
+          offline.manifestUrl &&
+          offline.variantText &&
+          offline.segments &&
+          Hls.isSupported()
+        ) {
+          audio.pause();
+          if (audio.hasAttribute('src')) {
+            audio.removeAttribute('src');
+            audio.load();
+          }
+          const OfflineLoader = createOfflineHlsLoaderClass({
+            variantText: offline.variantText,
+            segments: offline.segments,
+            keys: offline.keys ?? [],
+          });
+          const hls = new Hls({
+            enableWorker: false,
+            startLevel: -1,
+            loader: OfflineLoader,
+          });
+          hlsRef.current = hls;
+          hls.loadSource(offline.manifestUrl);
+          hls.attachMedia(audio);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (!cancelled && isPlayingRef.current) {
+              audio.play().catch((err) => {
+                if (err?.name === 'NotAllowedError') setIsPlaying(false);
+              });
             }
           });
+          hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (!data.fatal || cancelled) return;
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+              return;
+            }
+            hls.destroy();
+            if (hlsRef.current === hls) hlsRef.current = null;
+            setAudioError('Unable to play cached offline audio for this track.');
+          });
+          return;
         }
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
+      }
+
+      // 2. Online Streaming Playback
+      if (!resolvedCurrentSong.streamUrl) {
+        audio.pause();
+        if (audio.hasAttribute('src')) {
+          audio.removeAttribute('src');
+          audio.load();
+        }
+        return;
+      }
+
+      const useHls = isHlsSong(resolvedCurrentSong);
+      if (useHls && Hls.isSupported()) {
+        audio.pause();
+        if (audio.hasAttribute('src')) {
+          audio.removeAttribute('src');
+          audio.load();
+        }
+        const hls = new Hls({
+          enableWorker: false,
+          startLevel: -1,
+          manifestLoadingTimeOut: 15000,
+          fragLoadingTimeOut: 15000,
+          manifestLoadingMaxRetry: 2,
+          fragLoadingMaxRetry: 2,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(resolvedCurrentSong.streamUrl);
+        hls.attachMedia(audio);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (!cancelled && isPlayingRef.current) {
+            audio.play().catch((err) => {
+              if (err?.name === 'NotAllowedError') {
+                setIsPlaying(false);
+              }
+            });
+          }
+        });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal || cancelled) return;
+
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+            return;
+          }
+
           hls.destroy();
           if (hlsRef.current === hls) {
             hlsRef.current = null;
           }
-          setAudioError('HLS stream interrupted. Tap Play to retry or select another track.');
-        }
-      });
-      return () => {
-        hls.destroy();
-        if (hlsRef.current === hls) {
-          hlsRef.current = null;
-        }
-      };
-    }
 
-    const targetHref = new URL(resolvedCurrentSong.streamUrl, window.location.origin).href;
-    if (audio.src !== targetHref) {
-      audio.src = resolvedCurrentSong.streamUrl;
-      audio.load();
-    }
+          // Auto-recover expired Gaana Akamai HMAC tokens once per track
+          if (!hlsRecoveryAttemptedRef.current.has(resolvedCurrentSong.id)) {
+            hlsRecoveryAttemptedRef.current.add(resolvedCurrentSong.id);
+            void fetchResolvedAudioForSong(resolvedCurrentSong, true).then(({ binding }) => {
+              if (cancelled || !binding?.streamUrl) {
+                setAudioError('Audio stream interrupted. Tap Play to retry.');
+                return;
+              }
+              setCurrentSong((prev) =>
+                prev && prev.id === resolvedCurrentSong.id
+                  ? {
+                      ...prev,
+                      streamUrl: binding.streamUrl,
+                      isHls: Boolean(binding.isHls) || binding.playbackType === 'gaana-hls',
+                      sourceType:
+                        binding.playbackType === 'gaana-hls'
+                          ? 'gaana-hls'
+                          : binding.playbackType === 'jiosaavn-aac'
+                            ? 'jiosaavn-aac'
+                            : 'custom-audio',
+                      sourceLabel: binding.sourceLabel,
+                      bitrateLabel: binding.bitrateLabel,
+                      imageUrl: preferTrackArtwork(prev.imageUrl, binding.imageUrl),
+                    }
+                  : prev
+              );
+              setAudioError(null);
+            });
+            return;
+          }
 
-    if (isPlayingRef.current) {
-      audio.play().catch((err) => {
-        if (err?.name === 'NotAllowedError') {
-          setIsPlaying(false);
-        }
-      });
-    }
-    return undefined;
-  }, [resolvedCurrentSong?.id, resolvedCurrentSong?.streamUrl, resolvedCurrentSong?.isHls]);
+          setAudioError('Audio stream interrupted. Tap Play to retry or select another track.');
+        });
+        return;
+      }
+
+      const targetHref = new URL(resolvedCurrentSong.streamUrl, window.location.origin).href;
+      if (audio.src !== targetHref) {
+        audio.src = resolvedCurrentSong.streamUrl;
+        audio.load();
+      }
+
+      if (isPlayingRef.current) {
+        audio.play().catch((err) => {
+          if (err?.name === 'NotAllowedError') {
+            setIsPlaying(false);
+          }
+        });
+      }
+    };
+
+    void startPlayback();
+
+    return () => {
+      cancelled = true;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (offlineCleanupRef.current) {
+        offlineCleanupRef.current();
+        offlineCleanupRef.current = null;
+      }
+    };
+  }, [
+    resolvedCurrentSong?.id,
+    resolvedCurrentSong?.streamUrl,
+    resolvedCurrentSong?.isHls,
+    currentSongIsOffline,
+    fetchResolvedAudioForSong,
+  ]);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !resolvedCurrentSong) return;
 
-    if (!resolvedCurrentSong.streamUrl) {
+    if (!resolvedCurrentSong.streamUrl && !currentSongIsOffline) {
       audio.pause();
       return;
     }
 
     if (isPlaying) {
+      // If HLS.js is actively attaching & hasn't parsed manifest yet, let MANIFEST_PARSED start playback
+      if (hlsRef.current && audio.readyState === 0) {
+        return;
+      }
       audio.play().catch((err) => {
         if (err?.name === 'NotAllowedError') {
           setIsPlaying(false);
-        } else if (!hlsRef.current) {
-          setAudioError('Audio paused or unavailable for this file.');
+        } else if (err?.name !== 'AbortError' && !hlsRef.current) {
+          setAudioError('Audio paused or unavailable right now.');
         }
       });
     } else {
       audio.pause();
     }
-  }, [isPlaying, resolvedCurrentSong]);
+  }, [isPlaying, resolvedCurrentSong, currentSongIsOffline]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -565,12 +774,12 @@ export default function App() {
 
   const handleSeek = useCallback(
     (nextSec: number) => {
-      if (resolvedCurrentSong?.streamUrl && audioRef.current) {
+      if ((resolvedCurrentSong?.streamUrl || currentSongIsOffline) && audioRef.current) {
         audioRef.current.currentTime = nextSec;
       }
       setCurrentTime(nextSec);
     },
-    [resolvedCurrentSong]
+    [resolvedCurrentSong, currentSongIsOffline]
   );
 
   const handleChangeVolume = useCallback((nextVol: number) => {
@@ -602,7 +811,14 @@ export default function App() {
       setQueue((prev) => (prev.length === 0 ? data.featuredSongs : prev));
       setCurrentSong((prev) => prev ?? data.featuredSongs[0] ?? null);
     } catch {
-      setAutoError('Unable to load Tamil auto-playlists. Check your connection and retry.');
+      const offlineSnap = await listOfflineSnapshot();
+      if (offlineSnap.playlists.length > 0 || offlineSnap.tracks.length > 0) {
+        const offlineSongs = offlineSnap.tracks.map((t) => t.song);
+        setQueue((prev) => (prev.length === 0 ? offlineSongs : prev));
+        setCurrentSong((prev) => prev ?? offlineSongs[0] ?? null);
+      } else {
+        setAutoError('Unable to load Tamil playlists. Check your connection and retry.');
+      }
     } finally {
       setAutoLoading(false);
     }
@@ -615,7 +831,7 @@ export default function App() {
       const data = await readJsonSafe<{ items?: SpotifyDirectoryItem[] }>(res);
       setSpotifyDirectory(data.items ?? []);
     } catch {
-      // Non-blocking fallback
+      // Non-blocking fallback when offline
     }
   }, []);
 
@@ -632,7 +848,6 @@ export default function App() {
           isHls?: boolean;
           durationSec?: number | null;
           audioFormat?: string | null;
-          sourceLabel?: string | null;
           artwork?: string | null;
           savedAt?: string;
         }>;
@@ -660,9 +875,7 @@ export default function App() {
             streamUrl: t.streamUrl,
             isHls: Boolean(t.isHls) || pbType === 'gaana-hls',
             durationSec: typeof t.durationSec === 'number' ? t.durationSec : undefined,
-            sourceLabel:
-              t.sourceLabel ||
-              (pbType === 'gaana-hls' ? 'GaanaPy · Full Audio' : 'JioSaavnPy · Full Audio'),
+            sourceLabel: 'High Quality Audio',
             bitrateLabel: t.audioFormat || '320 kbps AAC',
             imageUrl: t.artwork || undefined,
             isPreview: false,
@@ -694,8 +907,18 @@ export default function App() {
         map.set(pl.id, pl);
       }
     }
+    for (const offPl of offlineSnapshot.playlists) {
+      if (!map.has(offPl.playlistId)) {
+        map.set(offPl.playlistId, offPl.playlist);
+      }
+    }
     return Array.from(map.values());
-  }, [resolvedCustomPlaylists, resolvedAutoPlaylists, resolvedDirectoryPlaylists]);
+  }, [
+    resolvedCustomPlaylists,
+    resolvedAutoPlaylists,
+    resolvedDirectoryPlaylists,
+    offlineSnapshot.playlists,
+  ]);
 
   const activePlaylist = useMemo(
     () => allPlaylists.find((p) => p.id === selectedPlaylistId) ?? null,
@@ -751,6 +974,11 @@ export default function App() {
     [pushNav, selectedPlaylistId]
   );
 
+  const handleOpenDownloads = useCallback(() => {
+    setLibraryFilter('downloaded');
+    pushNav({ view: 'library', playlistId: null });
+  }, [pushNav]);
+
   const handleGoBack = useCallback(() => {
     if (!canGoBack) return;
     const target = navState.entries[navState.index - 1];
@@ -778,126 +1006,29 @@ export default function App() {
     }
   }, [canGoForward, navState, artistProfile, searchQuery, loadArtistProfile, executeSearch]);
 
-  const fetchResolvedAudioForSong = useCallback(async (song: Song, forceRefresh = false) => {
-    try {
-      const res = await fetch('/api/tamil/resolve-audio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: song.title,
-          artist: song.artist,
-          album: song.album,
-          forceRefresh,
-        }),
-      });
-      if (!res.ok) return { binding: null, searchedSources: [] as string[] };
-      const data = await readJsonSafe<{
-        found?: boolean;
-        playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
-        streamUrl?: string | null;
-        isHls?: boolean;
-        durationSec?: number | null;
-        audioFormat?: string | null;
-        sourceLabel?: string | null;
-        artwork?: string | null;
-        isPreview?: boolean;
-        searchedSources?: string[];
-      }>(res);
-      const searchedSources = Array.isArray(data.searchedSources) ? data.searchedSources : [];
-      if (!data.found) {
-        return { binding: null, searchedSources };
-      }
-
-      const hasDirectStream =
-        Boolean(data.streamUrl) &&
-        !isPreviewStreamUrl(data.streamUrl) &&
-        !isBrokenPlaceholderUrl(data.streamUrl);
-
-      if (!hasDirectStream) {
-        return { binding: null, searchedSources };
-      }
-
-      const isGaana =
-        data.playbackType === 'gaana-hls' ||
-        Boolean(data.isHls) ||
-        Boolean(data.streamUrl?.startsWith('/api/tamil/gaana-hls'));
-      const isJioSaavn = !isGaana && data.playbackType === 'jiosaavn-aac';
-      const resolvedPlaybackType: 'gaana-hls' | 'jiosaavn-aac' | 'direct-audio' = isGaana
-        ? 'gaana-hls'
-        : isJioSaavn
-          ? 'jiosaavn-aac'
-          : 'direct-audio';
-
-      const binding: SavedStreamBinding = {
-        playbackType: resolvedPlaybackType,
-        streamUrl: data.streamUrl!,
-        isHls: isGaana,
-        durationSec: typeof data.durationSec === 'number' ? data.durationSec : undefined,
-        sourceLabel:
-          data.sourceLabel ||
-          (isGaana
-            ? 'GaanaPy · Full Audio'
-            : isJioSaavn
-              ? 'JioSaavnPy · Full Audio'
-              : 'Scraper Full Track'),
-        bitrateLabel: data.audioFormat || (isGaana || isJioSaavn ? '320 kbps AAC' : 'MP3'),
-        imageUrl: data.artwork || undefined,
-        isPreview: false,
-        title: song.title,
-        artist: song.artist,
-        savedAt: new Date().toISOString(),
-      };
-
-      const trackKey = buildClientTrackKey(song.title, song.artist);
-      setResolvedAudioBindings((prev) => ({
-        ...prev,
-        [song.id]: binding,
-        ...(trackKey ? { [trackKey]: binding } : {}),
-      }));
-      return { binding, searchedSources };
-    } catch {
-      return { binding: null, searchedSources: [] as string[] };
-    }
-  }, []);
-
   const prefetchedIdsRef = useRef<Set<string>>(new Set());
 
   const resolveBatchAudioForSongs = useCallback(
     async (
       songsToResolve: Song[],
-      options: {
-        forceRetry?: boolean;
-        playlistId?: string;
-        playlistName?: string;
-        showToastOnComplete?: boolean;
-      } = {}
-    ) => {
+      options: { forceRetry?: boolean } = {}
+    ): Promise<Song[]> => {
       const pending = songsToResolve.filter((s) => {
         if (hasPlayableSource(s)) return false;
         if (!options.forceRetry && prefetchedIdsRef.current.has(s.id)) return false;
         return true;
       });
-      if (pending.length === 0) {
-        if (options.showToastOnComplete) {
-          showToast(`All ${songsToResolve.length} songs in "${options.playlistName || 'playlist'}" are already playable!`);
-        }
-        return 0;
-      }
+      if (pending.length === 0) return songsToResolve;
 
       for (const s of pending) {
         prefetchedIdsRef.current.add(s.id);
       }
 
-      if (options.playlistId) {
-        setMakingPlayablePlaylistId(options.playlistId);
-      }
+      const nextEntries: Record<string, SavedStreamBinding> = {};
 
-      let totalResolvedNow = 0;
-      let gaanaCount = 0;
-      let jiosaavnCount = 0;
-      try {
-        for (let i = 0; i < pending.length; i += 15) {
-          const chunk = pending.slice(i, i + 15);
+      for (let i = 0; i < pending.length; i += 15) {
+        const chunk = pending.slice(i, i + 15);
+        try {
           const res = await fetch('/api/tamil/playlists/resolve-all', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -921,14 +1052,12 @@ export default function App() {
                 isHls?: boolean;
                 durationSec?: number | null;
                 audioFormat?: string | null;
-                sourceLabel?: string | null;
                 artwork?: string | null;
               }
             >;
           }>(res);
           const resolvedMap = data.resolved ?? {};
           const songLookup = new Map(chunk.map((s) => [s.id, s]));
-          const nextEntries: Record<string, SavedStreamBinding> = {};
 
           for (const [songId, r] of Object.entries(resolvedMap)) {
             if (!r?.found) continue;
@@ -943,24 +1072,14 @@ export default function App() {
               Boolean(r.isHls) ||
               Boolean(r.streamUrl?.startsWith('/api/tamil/gaana-hls'));
             const isJioSaavn = !isGaana && r.playbackType === 'jiosaavn-aac';
-            if (isGaana) gaanaCount += 1;
-            if (isJioSaavn) jiosaavnCount += 1;
-            totalResolvedNow += 1;
-
             const songMeta = songLookup.get(songId);
             const binding: SavedStreamBinding = {
               playbackType: isGaana ? 'gaana-hls' : isJioSaavn ? 'jiosaavn-aac' : 'direct-audio',
               streamUrl: r.streamUrl!,
               isHls: isGaana,
               durationSec: typeof r.durationSec === 'number' ? r.durationSec : undefined,
-              sourceLabel:
-                r.sourceLabel ||
-                (isGaana
-                  ? 'GaanaPy · Full Audio'
-                  : isJioSaavn
-                    ? 'JioSaavnPy · Full Audio'
-                    : 'Scraper Full Track'),
-              bitrateLabel: r.audioFormat || (isGaana || isJioSaavn ? '320 kbps AAC' : 'MP3'),
+              sourceLabel: 'High Quality Audio',
+              bitrateLabel: r.audioFormat || '320 kbps AAC',
               imageUrl: r.artwork || undefined,
               isPreview: false,
               title: songMeta?.title,
@@ -973,58 +1092,46 @@ export default function App() {
               nextEntries[trackKey] = binding;
             }
           }
-
-          if (Object.keys(nextEntries).length > 0) {
-            setResolvedAudioBindings((prev) => ({ ...prev, ...nextEntries }));
-          }
-        }
-
-        if (options.showToastOnComplete) {
-          const breakdown = [
-            jiosaavnCount > 0 ? `${jiosaavnCount} JioSaavnPy` : '',
-            gaanaCount > 0 ? `${gaanaCount} GaanaPy` : '',
-          ]
-            .filter(Boolean)
-            .join(', ');
-          showToast(
-            totalResolvedNow > 0
-              ? `Ready! Resolved ${totalResolvedNow} tracks${breakdown ? ` (${breakdown})` : ''} in "${options.playlistName || 'playlist'}".`
-              : `Finished checking "${options.playlistName || 'playlist'}".`
-          );
-        }
-      } finally {
-        if (options.playlistId) {
-          setMakingPlayablePlaylistId((prev) => (prev === options.playlistId ? null : prev));
+        } catch {
+          // Continue chunking cleanly
         }
       }
-      return totalResolvedNow;
-    },
-    [showToast]
-  );
 
-  const handleMakePlaylistPlayable = useCallback(
-    (playlist: Playlist) => {
-      void resolveBatchAudioForSongs(playlist.songs, {
-        forceRetry: true,
-        playlistId: playlist.id,
-        playlistName: playlist.name,
-        showToastOnComplete: true,
+      if (Object.keys(nextEntries).length > 0) {
+        setResolvedAudioBindings((prev) => ({ ...prev, ...nextEntries }));
+      }
+
+      return songsToResolve.map((s) => {
+        if (hasPlayableSource(s)) return s;
+        const tk = buildClientTrackKey(s.title, s.artist);
+        const b = nextEntries[s.id] ?? (tk ? nextEntries[tk] : undefined);
+        if (!b) return s;
+        const isGaana = b.playbackType === 'gaana-hls';
+        const isJioSaavn = b.playbackType === 'jiosaavn-aac';
+        return {
+          ...s,
+          streamUrl: b.streamUrl,
+          isHls: Boolean(b.isHls) || isGaana,
+          durationSec: b.durationSec && b.durationSec > 35 ? b.durationSec : s.durationSec,
+          sourceType: isGaana ? 'gaana-hls' : isJioSaavn ? 'jiosaavn-aac' : 'custom-audio',
+          sourceLabel: b.sourceLabel,
+          bitrateLabel: b.bitrateLabel,
+          isPreview: false,
+          imageUrl: preferTrackArtwork(s.imageUrl, b.imageUrl),
+        };
       });
     },
-    [resolveBatchAudioForSongs]
+    []
   );
 
-  // Progressively resolve ALL songs in the opened playlist (or opening home mix) via GaanaPy + Official Audio
+  // Quietly prefetch streams for opened playlists or opening home mixes
   useEffect(() => {
     if (activeView === 'playlist' && activePlaylist && activePlaylist.songs.length > 0) {
       const unresolved = activePlaylist.songs.filter(
         (s) => !hasPlayableSource(s) && !prefetchedIdsRef.current.has(s.id)
       );
       if (unresolved.length > 0) {
-        void resolveBatchAudioForSongs(unresolved, {
-          playlistId: activePlaylist.id,
-          playlistName: activePlaylist.name,
-        });
+        void resolveBatchAudioForSongs(unresolved);
       }
       return;
     }
@@ -1047,11 +1154,11 @@ export default function App() {
       const nextTrack = idx >= 0 ? songQueue[(idx + 1) % songQueue.length] : songQueue[0];
       if (!nextTrack || nextTrack.id === current.id) return;
       const resolvedNext = resolveSingleSong(nextTrack) ?? nextTrack;
-      if (!hasPlayableSource(resolvedNext)) {
+      if (!isTrackPlayable(resolvedNext)) {
         void fetchResolvedAudioForSong(resolvedNext);
       }
     },
-    [resolveSingleSong, fetchResolvedAudioForSong]
+    [resolveSingleSong, isTrackPlayable, fetchResolvedAudioForSong]
   );
 
   const resolveAndPlaySong = useCallback(
@@ -1075,7 +1182,6 @@ export default function App() {
           ? Math.min(effectiveQueue.length, 10)
           : 1;
 
-      let lastSearchedSources: string[] = [];
       let activeCandidate = song;
 
       try {
@@ -1093,15 +1199,14 @@ export default function App() {
           setResolvingSongId(candidate.id);
           recordRecentSong(candidate);
 
-          if (hasPlayableSource(candidate)) {
+          if (isTrackPlayable(candidate)) {
             setIsPlaying(true);
             prefetchNextTrack(candidate, effectiveQueue);
             return;
           }
 
-          const { binding, searchedSources } = await fetchResolvedAudioForSong(candidate);
+          const { binding } = await fetchResolvedAudioForSong(candidate);
           if (playSeqRef.current !== seq) return;
-          lastSearchedSources = searchedSources;
 
           if (binding) {
             const isGaana = binding.playbackType === 'gaana-hls';
@@ -1122,34 +1227,20 @@ export default function App() {
             };
             setCurrentSong(enriched);
             setIsPlaying(true);
-            showToast(`Playing "${enriched.title}" · ${binding.sourceLabel}`);
             prefetchNextTrack(enriched, effectiveQueue);
             return;
           }
         }
 
-        const sourcesNote =
-          lastSearchedSources.length > 0
-            ? `Searched ${lastSearchedSources.join(', ')}.`
-            : 'Try another track or attach a local MP3.';
-        setAudioError(`Could not find a full song stream for "${activeCandidate.title}". ${sourcesNote}`);
-        showToast(
-          `Unavailable on JioSaavnPy & GaanaPy for "${activeCandidate.title}". Attach a local MP3 or pick another track.`
-        );
+        setAudioError(`Could not stream "${activeCandidate.title}". Please try another track.`);
+        showToast(`"${activeCandidate.title}" is currently unavailable.`);
       } finally {
         if (playSeqRef.current === seq) {
           setResolvingSongId(null);
         }
       }
     },
-    [fetchResolvedAudioForSong, prefetchNextTrack, recordRecentSong, showToast]
-  );
-
-  const handleScrapeSongMultiSource = useCallback(
-    (song: Song) => {
-      void resolveAndPlaySong(song, resolvedQueue.length > 0 ? resolvedQueue : [song]);
-    },
-    [resolveAndPlaySong, resolvedQueue]
+    [isTrackPlayable, fetchResolvedAudioForSong, prefetchNextTrack, recordRecentSong, showToast]
   );
 
   const handlePlaySong = useCallback(
@@ -1157,7 +1248,7 @@ export default function App() {
       const resolved = resolveSingleSong(song) ?? song;
       const nextQueue = songQueue.length > 0 ? songQueue : [resolved];
 
-      if (!hasPlayableSource(resolved)) {
+      if (!isTrackPlayable(resolved)) {
         void resolveAndPlaySong(resolved, nextQueue);
         return;
       }
@@ -1174,7 +1265,7 @@ export default function App() {
       recordRecentSong(resolved);
       prefetchNextTrack(resolved, nextQueue);
     },
-    [resolvedCurrentSong, resolveSingleSong, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]
+    [resolvedCurrentSong, resolveSingleSong, isTrackPlayable, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]
   );
 
   const handlePlayPlaylist = useCallback(
@@ -1184,23 +1275,23 @@ export default function App() {
       if (
         !shuffle &&
         resolvedCurrentSong &&
-        hasPlayableSource(resolvedCurrentSong) &&
+        isTrackPlayable(resolvedCurrentSong) &&
         playlist.songs.some((s) => s.id === resolvedCurrentSong.id)
       ) {
         setIsPlaying((p) => !p);
         return;
       }
 
-      const resolvedSongs = resolveSongsWithLocal(playlist.songs);
+      const resolvedSongs = resolveSongsWithCache(playlist.songs);
       const list = shuffle
         ? [...resolvedSongs].sort(() => Math.random() - 0.5)
         : resolvedSongs;
-      const firstPlayable = list.find(hasPlayableSource);
+      const firstPlayable = list.find(isTrackPlayable);
       const firstTrack = firstPlayable ?? list[0];
       if (!firstTrack) return;
       setIsShuffle(shuffle);
 
-      if (!hasPlayableSource(firstTrack)) {
+      if (!isTrackPlayable(firstTrack)) {
         void resolveAndPlaySong(firstTrack, list, { autoAdvanceOnMiss: true });
         return;
       }
@@ -1215,7 +1306,8 @@ export default function App() {
     },
     [
       resolvedCurrentSong,
-      resolveSongsWithLocal,
+      isTrackPlayable,
+      resolveSongsWithCache,
       resolveAndPlaySong,
       recordRecentSong,
       prefetchNextTrack,
@@ -1227,7 +1319,7 @@ export default function App() {
     let nextSong: Song | undefined;
     if (isShuffle && resolvedQueue.length > 1) {
       const playableOthers = resolvedQueue.filter(
-        (s) => s.id !== resolvedCurrentSong.id && hasPlayableSource(s)
+        (s) => s.id !== resolvedCurrentSong.id && isTrackPlayable(s)
       );
       const candidates =
         playableOthers.length > 0
@@ -1240,7 +1332,7 @@ export default function App() {
       nextSong = resolvedQueue[nextIdx];
     }
     if (!nextSong) return;
-    if (!hasPlayableSource(nextSong)) {
+    if (!isTrackPlayable(nextSong)) {
       void resolveAndPlaySong(nextSong, resolvedQueue, { autoAdvanceOnMiss: true });
       return;
     }
@@ -1250,13 +1342,21 @@ export default function App() {
     setIsPlaying(true);
     recordRecentSong(nextSong);
     prefetchNextTrack(nextSong, resolvedQueue);
-  }, [resolvedQueue, resolvedCurrentSong, isShuffle, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]);
+  }, [
+    resolvedQueue,
+    resolvedCurrentSong,
+    isShuffle,
+    isTrackPlayable,
+    resolveAndPlaySong,
+    recordRecentSong,
+    prefetchNextTrack,
+  ]);
 
   const handlePrev = useCallback(() => {
     if (resolvedQueue.length === 0 || !resolvedCurrentSong) return;
-    const activePos = resolvedCurrentSong.streamUrl ? audioRef.current?.currentTime ?? 0 : 0;
-    if (hasPlayableSource(resolvedCurrentSong) && activePos > 4) {
-      if (resolvedCurrentSong.streamUrl && audioRef.current) {
+    const activePos = isTrackPlayable(resolvedCurrentSong) ? audioRef.current?.currentTime ?? 0 : 0;
+    if (isTrackPlayable(resolvedCurrentSong) && activePos > 4) {
+      if (audioRef.current) {
         audioRef.current.currentTime = 0;
       }
       setCurrentTime(0);
@@ -1266,7 +1366,7 @@ export default function App() {
     const prevIdx = idx > 0 ? idx - 1 : resolvedQueue.length - 1;
     const prevSong = resolvedQueue[prevIdx];
     if (!prevSong) return;
-    if (!hasPlayableSource(prevSong)) {
+    if (!isTrackPlayable(prevSong)) {
       void resolveAndPlaySong(prevSong, resolvedQueue);
       return;
     }
@@ -1275,20 +1375,20 @@ export default function App() {
     setCurrentSong(prevSong);
     setIsPlaying(true);
     recordRecentSong(prevSong);
-  }, [resolvedQueue, resolvedCurrentSong, resolveAndPlaySong, recordRecentSong]);
+  }, [resolvedQueue, resolvedCurrentSong, isTrackPlayable, resolveAndPlaySong, recordRecentSong]);
 
   const handleTogglePlayCurrent = useCallback(() => {
     if (!resolvedCurrentSong) return;
-    if (!hasPlayableSource(resolvedCurrentSong)) {
+    if (!isTrackPlayable(resolvedCurrentSong)) {
       void resolveAndPlaySong(resolvedCurrentSong, resolvedQueue, { autoAdvanceOnMiss: true });
       return;
     }
     setIsPlaying((p) => !p);
-  }, [resolvedCurrentSong, resolvedQueue, resolveAndPlaySong]);
+  }, [resolvedCurrentSong, resolvedQueue, isTrackPlayable, resolveAndPlaySong]);
 
   const handleAudioEnded = useCallback(() => {
     if (repeatMode === 'one') {
-      if (resolvedCurrentSong?.streamUrl && audioRef.current) {
+      if (isTrackPlayable(resolvedCurrentSong) && audioRef.current) {
         audioRef.current.currentTime = 0;
         audioRef.current.play().catch(() => {});
         return;
@@ -1302,7 +1402,140 @@ export default function App() {
       }
     }
     handleNext();
-  }, [repeatMode, isShuffle, resolvedCurrentSong, resolvedQueue, handleNext]);
+  }, [repeatMode, isShuffle, resolvedCurrentSong, resolvedQueue, isTrackPlayable, handleNext]);
+
+  // Offline Download & Delete Handlers
+  const resolveSingleSongForDownload = useCallback(
+    async (song: Song): Promise<Song | null> => {
+      const cached = resolveSingleSong(song) ?? song;
+      if (cached.streamUrl) return cached;
+      const { binding } = await fetchResolvedAudioForSong(cached);
+      if (!binding?.streamUrl) return null;
+      const isGaana = binding.playbackType === 'gaana-hls';
+      const isJioSaavn = binding.playbackType === 'jiosaavn-aac';
+      return {
+        ...cached,
+        streamUrl: binding.streamUrl,
+        isHls: Boolean(binding.isHls) || isGaana,
+        durationSec:
+          binding.durationSec && binding.durationSec > 35 ? binding.durationSec : cached.durationSec,
+        sourceType: isGaana ? 'gaana-hls' : isJioSaavn ? 'jiosaavn-aac' : 'custom-audio',
+        sourceLabel: 'High Quality Audio',
+        bitrateLabel: binding.bitrateLabel,
+        imageUrl: preferTrackArtwork(cached.imageUrl, binding.imageUrl),
+      };
+    },
+    [resolveSingleSong, fetchResolvedAudioForSong]
+  );
+
+  const handleDownloadSong = useCallback(
+    async (song: Song) => {
+      if (downloadingSongIds.has(song.id)) return;
+      setDownloadingSongIds((prev) => new Set(prev).add(song.id));
+      try {
+        const target = resolveSingleSong(song) ?? song;
+        await downloadSongForOffline(target, {
+          resolveAudio: resolveSingleSongForDownload,
+          pinned: true,
+        });
+        await refreshOfflineSnapshot();
+        showToast(`Downloaded "${song.title}" for offline playback`);
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : `Unable to download "${song.title}" offline right now.`
+        );
+      } finally {
+        setDownloadingSongIds((prev) => {
+          const next = new Set(prev);
+          next.delete(song.id);
+          return next;
+        });
+      }
+    },
+    [downloadingSongIds, resolveSingleSong, resolveSingleSongForDownload, refreshOfflineSnapshot, showToast]
+  );
+
+  const handleDeleteOfflineSong = useCallback(
+    async (song: Song) => {
+      try {
+        await deleteOfflineTrack(song);
+        await refreshOfflineSnapshot();
+        showToast(`Deleted offline download for "${song.title}"`);
+      } catch {
+        showToast(`Could not remove offline download for "${song.title}".`);
+      }
+    },
+    [refreshOfflineSnapshot, showToast]
+  );
+
+  const handleDownloadPlaylist = useCallback(
+    async (playlist: Playlist) => {
+      if (playlistDownloadProgress) return;
+      const controller = new AbortController();
+      playlistDownloadAbortRef.current = controller;
+      try {
+        const record = await downloadPlaylistForOffline(playlist, {
+          resolveSongsBatch: (songs) => resolveBatchAudioForSongs(songs, { forceRetry: true }),
+          resolveSingleSong: resolveSingleSongForDownload,
+          signal: controller.signal,
+          onProgress: (p) => setPlaylistDownloadProgress(p),
+        });
+        await refreshOfflineSnapshot();
+        showToast(
+          `Downloaded "${playlist.name}" (${record.downloadedCount}/${record.totalCount} songs) for offline play`
+        );
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          showToast(
+            err instanceof Error
+              ? err.message
+              : `Could not download "${playlist.name}" offline.`
+          );
+        } else {
+          showToast(`Cancelled download for "${playlist.name}"`);
+        }
+      } finally {
+        playlistDownloadAbortRef.current = null;
+        setPlaylistDownloadProgress(null);
+      }
+    },
+    [
+      playlistDownloadProgress,
+      resolveBatchAudioForSongs,
+      resolveSingleSongForDownload,
+      refreshOfflineSnapshot,
+      showToast,
+    ]
+  );
+
+  const handleCancelPlaylistDownload = useCallback(() => {
+    playlistDownloadAbortRef.current?.abort();
+  }, []);
+
+  const handleDeleteOfflinePlaylist = useCallback(
+    async (playlistId: string, name: string) => {
+      try {
+        await deleteOfflinePlaylist(playlistId);
+        await refreshOfflineSnapshot();
+        showToast(`Removed offline download for "${name}"`);
+      } catch {
+        showToast(`Could not remove offline download for "${name}".`);
+      }
+    },
+    [refreshOfflineSnapshot, showToast]
+  );
+
+  const handleClearAllOffline = useCallback(async () => {
+    try {
+      await clearAllOfflineDownloads();
+      await refreshOfflineSnapshot();
+      showToast('Deleted all offline downloads');
+    } catch {
+      showToast('Unable to clear offline downloads.');
+    }
+  }, [refreshOfflineSnapshot, showToast]);
 
   const handleToggleLike = useCallback(
     (song: Song) => {
@@ -1312,7 +1545,7 @@ export default function App() {
           showToast(`Removed "${song.title}" from Liked Songs`);
           return prev.filter((s) => s.id !== song.id);
         }
-        showToast(`Saved "${song.title}" to Liked Tamil Songs`);
+        showToast(`Saved "${song.title}" to Liked Songs`);
         return [song, ...prev];
       });
     },
@@ -1442,119 +1675,6 @@ export default function App() {
     showToast(`Created "${name}" with "${song.title}"`);
   };
 
-  const handleAddLocalFiles = (files: FileList, targetPlaylistId?: string, bindToSong?: Song | null) => {
-    const addedSongs: Song[] = [];
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      if (!file) continue;
-      const cleanTitle =
-        file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Local Audio Track';
-      const objectUrl = URL.createObjectURL(file);
-      const bitrateLabel = detectAudioQualityLabel(file.name, file.size);
-      addedSongs.push({
-        id: `local_${Date.now()}_${i}`,
-        title: cleanTitle,
-        artist: bindToSong && i === 0 ? bindToSong.artist : 'Local Device Audio',
-        album: bindToSong && i === 0 ? bindToSong.album : 'Device Library',
-        composer: bindToSong && i === 0 ? bindToSong.composer : 'Local Audio',
-        year: String(new Date().getFullYear()),
-        durationSec: bindToSong && i === 0 ? bindToSong.durationSec : 210,
-        language: 'tamil',
-        mood: 'melody',
-        imageUrl: bindToSong && i === 0 ? bindToSong.imageUrl : '',
-        streamUrl: objectUrl,
-        sourceType: 'local-file',
-        sourceLabel: 'Local Audio',
-        bitrateLabel,
-      });
-    }
-
-    if (addedSongs.length === 0) return;
-
-    setLocalSongs((prev) => [...addedSongs, ...prev]);
-
-    if (bindToSong && addedSongs[0]) {
-      const firstAdded = addedSongs[0];
-      setManualBindings((prev) => ({
-        ...prev,
-        [bindToSong.id]: {
-          streamUrl: firstAdded.streamUrl,
-          bitrateLabel: firstAdded.bitrateLabel ?? '320 kbps',
-        },
-      }));
-      const boundSong: Song = {
-        ...bindToSong,
-        streamUrl: firstAdded.streamUrl,
-        durationSec: firstAdded.durationSec > 35 ? firstAdded.durationSec : bindToSong.durationSec,
-        sourceType: 'local-file',
-        sourceLabel: 'Local Full Track',
-        bitrateLabel: firstAdded.bitrateLabel,
-        isPreview: false,
-      };
-      setCurrentSong(boundSong);
-      setIsPlaying(true);
-      recordRecentSong(boundSong);
-      showToast(`Playing full track "${boundSong.title}" (${firstAdded.bitrateLabel ?? 'Local Audio'})`);
-      return;
-    }
-
-    if (targetPlaylistId && allPlaylists.some((p) => p.id === targetPlaylistId)) {
-      for (const s of addedSongs) {
-        handleAddSongToPlaylist(targetPlaylistId, s);
-      }
-    }
-
-    const first = addedSongs[0];
-    setQueue((prev) => [...addedSongs, ...prev.filter((s) => !addedSongs.some((a) => a.id === s.id))]);
-    setCurrentSong(first);
-    setIsPlaying(true);
-    recordRecentSong(first);
-    showToast(
-      `Loaded ${addedSongs.length} local ${addedSongs.length === 1 ? 'track' : 'tracks'} · Playing "${first.title}"`
-    );
-  };
-
-  const handleRequestAttachLocalFile = useCallback((forSong?: Song) => {
-    pendingAttachSongRef.current = forSong ?? null;
-    quickFileInputRef.current?.click();
-  }, []);
-
-  const handleAddCustomMp3 = (input: CustomMp3Input) => {
-    const safeUrl = sanitizeHttpUrl(input.mp3Url);
-    if (!safeUrl) {
-      showToast('Please enter a valid public http/https audio URL.');
-      return;
-    }
-
-    const newSong: Song = {
-      id: `custom_${Date.now()}`,
-      title: input.title.trim(),
-      artist: input.artist.trim(),
-      album: input.album?.trim() || 'Custom Audio Library',
-      composer: input.artist.trim(),
-      year: String(new Date().getFullYear()),
-      durationSec: 210,
-      language: 'tamil',
-      mood: 'melody',
-      imageUrl: '',
-      streamUrl: safeUrl,
-      sourceType: 'custom-audio',
-      sourceLabel: 'Custom Audio',
-      bitrateLabel: 'Stream',
-    };
-
-    setLocalSongs((prev) => [newSong, ...prev]);
-    const targetId = input.targetPlaylistId;
-    if (targetId && allPlaylists.some((p) => p.id === targetId)) {
-      handleAddSongToPlaylist(targetId, newSong);
-    } else {
-      handleCreateNewPlaylistWithSong(`${newSong.album}`, newSong);
-    }
-    setCurrentSong(newSong);
-    setIsPlaying(true);
-    recordRecentSong(newSong);
-  };
-
   const handleDeletePlaylist = (playlistId: string) => {
     setCustomPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
     pushNav({ view: 'home', playlistId: null });
@@ -1590,401 +1710,18 @@ export default function App() {
     }
   };
 
-  const handleConfirmMatchToPlaylist = useCallback(
-    (extracted: ExtractedMetadataRecord, candidate: SongMatchCandidate) => {
-      const hasFailedVerification =
-        Boolean(extracted.audioVerifyStatus) &&
-        extracted.audioVerifyStatus !== 'verified' &&
-        extracted.audioVerifyStatus !== 'unverified';
-      const safeAudio = !hasFailedVerification ? sanitizeHttpUrl(extracted.audioUrl) : null;
-      const enrichSong = (song: Song): Song => {
-        if (song.id !== candidate.songId) return song;
-        return {
-          ...song,
-          album: extracted.album || song.album,
-          composer: extracted.musicDirector || song.composer,
-          year: extracted.releaseYear ? String(extracted.releaseYear) : song.year,
-          imageUrl: song.imageUrl || sanitizeHttpUrl(extracted.artwork) || '',
-          streamUrl: song.streamUrl || safeAudio || '',
-          sourceType:
-            !song.streamUrl && safeAudio ? 'custom-audio' : song.sourceType,
-          sourceLabel:
-            !song.streamUrl && safeAudio
-              ? extracted.audioVerified
-                ? `${extracted.source} · Verified ${extracted.audioFormat || 'Audio'}`
-                : extracted.audioFormat
-                  ? `${extracted.source} (${extracted.audioFormat})`
-                  : extracted.source
-              : song.sourceLabel,
-          bitrateLabel:
-            !song.bitrateLabel && safeAudio
-              ? [extracted.audioFormat || '', extracted.audioFileSizeLabel || '']
-                  .filter(Boolean)
-                  .join(' · ') || undefined
-              : song.bitrateLabel,
-          movie: extracted.movie || song.movie,
-          lyricist: extracted.lyricist || song.lyricist,
-          sourceReference: extracted.sourceReference || song.sourceReference,
-        };
-      };
-
-      setCustomPlaylists((prev) =>
-        prev.map((pl) =>
-          pl.id === candidate.playlistId
-            ? { ...pl, songs: pl.songs.map(enrichSong) }
-            : pl
-        )
-      );
-      setAutoPlaylists((prev) =>
-        prev.map((pl) =>
-          pl.id === candidate.playlistId
-            ? { ...pl, songs: pl.songs.map(enrichSong) }
-            : pl
-        )
-      );
-      showToast(
-        safeAudio
-          ? `Confirmed verified audio & metadata link for "${candidate.songTitle}"`
-          : `Confirmed metadata link for "${candidate.songTitle}" (unverified audio link skipped)`
-      );
-    },
-    [showToast]
-  );
-
-  const handleAddExtractedToPlaylist = useCallback(
-    (extracted: ExtractedMetadataRecord, playlistId: string) => {
-      const hasFailedVerification =
-        Boolean(extracted.audioVerifyStatus) &&
-        extracted.audioVerifyStatus !== 'verified' &&
-        extracted.audioVerifyStatus !== 'unverified';
-      const safeAudio = !hasFailedVerification ? sanitizeHttpUrl(extracted.audioUrl) || '' : '';
-      const newSong: Song = {
-        id: `ext_${extracted.id}`,
-        title: extracted.title,
-        artist: extracted.artist || 'Tamil Artist',
-        album: extracted.album || extracted.movie || extracted.source,
-        composer: extracted.musicDirector || extracted.artist || 'Unknown',
-        year: extracted.releaseYear ? String(extracted.releaseYear) : '',
-        durationSec: 210,
-        language: 'tamil',
-        mood: classifyTamilMood({
-          title: extracted.title,
-          album: extracted.album ?? undefined,
-          artist: extracted.artist ?? undefined,
-          composer: extracted.musicDirector ?? undefined,
-          year: extracted.releaseYear ? String(extracted.releaseYear) : undefined,
-        }),
-        imageUrl: sanitizeHttpUrl(extracted.artwork) || '',
-        streamUrl: safeAudio,
-        sourceType: safeAudio ? 'custom-audio' : 'spotify-catalog',
-        sourceLabel:
-          safeAudio && extracted.audioVerified
-            ? `${extracted.source} · Verified ${extracted.audioFormat || 'Audio'}`
-            : extracted.audioFormat
-              ? `${extracted.source} (${extracted.audioFormat})`
-              : extracted.source,
-        bitrateLabel: safeAudio
-          ? [extracted.audioFormat || '', extracted.audioFileSizeLabel || '']
-              .filter(Boolean)
-              .join(' · ') || undefined
-          : undefined,
-        movie: extracted.movie ?? undefined,
-        lyricist: extracted.lyricist ?? undefined,
-        sourceReference: extracted.sourceReference ?? undefined,
-      };
-      handleAddSongToPlaylist(playlistId, newSong);
-    },
-    [handleAddSongToPlaylist]
-  );
-
-  const handleSyncConnectorsToPlaylists = useCallback(
-    async (targetPlaylistId?: string, silent = false) => {
-      setSyncingConnectors(true);
-      try {
-        const compactPlaylists = allPlaylists.slice(0, 25).map((pl) => ({
-          ...pl,
-          songs: pl.songs.slice(0, 80).map((s) => ({ ...s, streamUrl: '' })),
-        }));
-        const res = await fetch('/api/tamil/playlists/sync-connectors', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            playlistId: targetPlaylistId,
-            playlists: compactPlaylists,
-            maxQueries: silent ? 10 : 40,
-          }),
-        });
-        if (!res.ok) {
-          throw new Error('Failed to run multi-source playlist scraper.');
-        }
-        const data = await readJsonSafe<{
-          enabledCount: number;
-          searchedQueriesCount?: number;
-          totalSongsScanned?: number;
-          foundLinksCount?: number;
-          verifiedLinksCount?: number;
-          rejectedLinksCount?: number;
-          robotsBlockedCount?: number;
-          loadedSongs: Song[];
-          syncedPlaylists?: Playlist[];
-          matchedUpdates: Array<{
-            playlistId: string;
-            songId: string;
-            streamUrl: string;
-            audioFormat: string | null;
-            audioVerified?: boolean;
-            audioFileSizeLabel?: string | null;
-            sourceLabel: string;
-            artwork: string | null;
-            album: string | null;
-            musicDirector: string | null;
-            releaseYear: number | null;
-            movie: string | null;
-            lyricist: string | null;
-            sourceReference: string | null;
-          }>;
-          connectorReports: Array<{
-            id: string;
-            name: string;
-            ok: boolean;
-            extractedCount: number;
-            foundLinksCount?: number;
-            verifiedLinksCount?: number;
-            rejectedLinksCount?: number;
-            robotsBlockedCount?: number;
-            matchedCount: number;
-            queriesRun?: number;
-            error: string | null;
-          }>;
-        }>(res);
-
-        if (data.enabledCount === 0) {
-          if (!silent) {
-            showToast('No active connector enabled in Scraper Studio.');
-          }
-          return;
-        }
-
-        if (data.matchedUpdates.length > 0) {
-          const validUpdates = data.matchedUpdates.filter(
-            (u) => !u.streamUrl || (!isPreviewStreamUrl(u.streamUrl) && u.audioVerified !== false)
-          );
-          const updateByKey = new Map(
-            validUpdates.map((u) => [`${u.playlistId}::${u.songId}`, u])
-          );
-          const applyMatch = (pl: Playlist): Playlist => ({
-            ...pl,
-            songs: pl.songs.map((song) => {
-              const u = updateByKey.get(`${pl.id}::${song.id}`);
-              if (!u) return song;
-              const nextStreamUrl = song.streamUrl || u.streamUrl;
-              const addedStream = !song.streamUrl && Boolean(u.streamUrl);
-              const nextBitrate =
-                [u.audioFormat || '', u.audioFileSizeLabel || ''].filter(Boolean).join(' · ') ||
-                undefined;
-              return {
-                ...song,
-                album: u.album || song.album,
-                composer: u.musicDirector || song.composer,
-                year: u.releaseYear ? String(u.releaseYear) : song.year,
-                imageUrl: preferTrackArtwork(song.imageUrl, u.artwork),
-                streamUrl: nextStreamUrl,
-                sourceType: addedStream ? 'custom-audio' : song.sourceType,
-                sourceLabel: addedStream ? u.sourceLabel : song.sourceLabel,
-                bitrateLabel: song.bitrateLabel || nextBitrate,
-                isPreview: false,
-                movie: u.movie || song.movie,
-                lyricist: u.lyricist || song.lyricist,
-                sourceReference: u.sourceReference || song.sourceReference,
-              };
-            }),
-          });
-          setAutoPlaylists((prev) => prev.map(applyMatch));
-          setCustomPlaylists((prev) => prev.map(applyMatch));
-          setDirectoryPlaylists((prev) => prev.map(applyMatch));
-          setResolvedAudioBindings((prev) => {
-            const next = { ...prev };
-            for (const u of validUpdates) {
-              if (!u.streamUrl) continue;
-              next[u.songId] = {
-                playbackType: 'direct-audio',
-                streamUrl: u.streamUrl,
-                sourceLabel: u.sourceLabel,
-                bitrateLabel:
-                  [u.audioFormat || 'MP3', u.audioFileSizeLabel || '']
-                    .filter(Boolean)
-                    .join(' · ') || 'MP3',
-                imageUrl: u.artwork || undefined,
-                isPreview: false,
-              };
-            }
-            return next;
-          });
-        }
-
-        const syncedConnectorPlaylists = Array.isArray(data.syncedPlaylists)
-          ? data.syncedPlaylists
-          : [];
-        const syncedIds = new Set(syncedConnectorPlaylists.map((p) => p.id));
-
-        if (syncedConnectorPlaylists.length > 0) {
-          setCustomPlaylists((prev) => {
-            const existingById = new Map(prev.map((p) => [p.id, p]));
-            const updatedSynced = syncedConnectorPlaylists.map((incoming) => {
-              const existing = existingById.get(incoming.id);
-              const existingSongsById = new Map((existing?.songs ?? []).map((s) => [s.id, s]));
-              const refreshedSongs = incoming.songs.map((song) => {
-                const prevSong = existingSongsById.get(song.id);
-                if (
-                  prevSong?.streamUrl &&
-                  !isPreviewStreamUrl(prevSong.streamUrl) &&
-                  !song.streamUrl
-                ) {
-                  return {
-                    ...song,
-                    streamUrl: prevSong.streamUrl,
-                    sourceType: prevSong.sourceType,
-                    sourceLabel: prevSong.sourceLabel,
-                    bitrateLabel: prevSong.bitrateLabel,
-                    isPreview: false,
-                  };
-                }
-                return song;
-              });
-              return {
-                ...incoming,
-                coverUrl: incoming.coverUrl || existing?.coverUrl,
-                songs: refreshedSongs,
-                createdAt: existing?.createdAt ?? incoming.createdAt,
-              };
-            });
-            return [...updatedSynced, ...prev.filter((p) => !syncedIds.has(p.id))];
-          });
-        }
-
-        if (data.loadedSongs.length > 0) {
-          if (targetPlaylistId && !syncedIds.has(targetPlaylistId)) {
-            const mergeIntoTarget = (pl: Playlist): Playlist => {
-              if (pl.id !== targetPlaylistId) return pl;
-              const existingKeys = new Set(
-                pl.songs.map((s) => `${s.title.toLowerCase()}::${s.artist.toLowerCase()}`)
-              );
-              const additions = data.loadedSongs.filter(
-                (s) => !existingKeys.has(`${s.title.toLowerCase()}::${s.artist.toLowerCase()}`)
-              );
-              return additions.length > 0 ? { ...pl, songs: [...pl.songs, ...additions] } : pl;
-            };
-            setCustomPlaylists((prev) => prev.map(mergeIntoTarget));
-            setAutoPlaylists((prev) => prev.map(mergeIntoTarget));
-          } else if (!targetPlaylistId && syncedConnectorPlaylists.length === 0) {
-            const connectorPlaylistId = 'connector-loaded-songs';
-            setCustomPlaylists((prev) => {
-              const existing = prev.find((p) => p.id === connectorPlaylistId);
-              const mergedSongs = existing
-                ? [
-                    ...data.loadedSongs,
-                    ...existing.songs.filter(
-                      (s) =>
-                        !data.loadedSongs.some(
-                          (n) =>
-                            n.id === s.id ||
-                            (n.streamUrl && n.streamUrl === s.streamUrl)
-                        )
-                    ),
-                  ].slice(0, 120)
-                : data.loadedSongs;
-              const updatedPl: Playlist = {
-                id: connectorPlaylistId,
-                name: 'Multi-Source Scraped Songs',
-                description: 'Full Tamil tracks discovered across all enabled Scraper Studio sources.',
-                accentColor: '#1DB954',
-                isAuto: false,
-                coverUrl: mergedSongs.find((s) => s.imageUrl)?.imageUrl,
-                songs: mergedSongs,
-                createdAt: existing?.createdAt ?? new Date().toISOString(),
-              };
-              return [updatedPl, ...prev.filter((p) => p.id !== connectorPlaylistId)];
-            });
-            if (!silent) {
-              pushNav({ view: 'playlist', playlistId: connectorPlaylistId });
-            }
-          } else if (!targetPlaylistId && !silent && syncedConnectorPlaylists[0]) {
-            pushNav({ view: 'playlist', playlistId: syncedConnectorPlaylists[0].id });
-          }
-        }
-
-        if (!silent) {
-          const failed = data.connectorReports.filter((r) => !r.ok && r.error);
-          const searchedQueries = data.searchedQueriesCount ?? 0;
-          const foundLinks = data.foundLinksCount ?? 0;
-          const verifiedLinks = data.verifiedLinksCount ?? 0;
-          const robotsBlocked = data.robotsBlockedCount ?? 0;
-          const verifySummary =
-            foundLinks > 0
-              ? `Found ${foundLinks} link(s), verified ${verifiedLinks} playable${
-                  robotsBlocked > 0 ? ` (${robotsBlocked} blocked by robots.txt)` : ''
-                }`
-              : '0 direct download links found (metadata synced)';
-
-          if (syncedConnectorPlaylists.length > 0) {
-            const primary = syncedConnectorPlaylists[0]!;
-            showToast(
-              `${verifySummary} · Synced "${primary.name}" (${primary.songs.length} tracks) & ${data.matchedUpdates.length} playlist matches.`
-            );
-          } else if (data.loadedSongs.length > 0 || data.matchedUpdates.length > 0) {
-            showToast(
-              `${verifySummary} · Synced ${data.loadedSongs.length} songs & ${data.matchedUpdates.length} playlist matches.`
-            );
-          } else if (failed.length > 0) {
-            showToast(`${failed[0]!.name}: ${failed[0]!.error}`);
-          } else {
-            showToast(
-              `Searched ${searchedQueries} playlist songs across ${data.enabledCount} source(s) — ${verifySummary}.`
-            );
-          }
-        }
-        if (!silent && targetPlaylistId) {
-          const targetPl = allPlaylists.find((p) => p.id === targetPlaylistId);
-          if (targetPl) {
-            await resolveBatchAudioForSongs(targetPl.songs, {
-              forceRetry: true,
-              playlistId: targetPl.id,
-              playlistName: targetPl.name,
-              showToastOnComplete: true,
-            });
-          }
-        }
-      } catch (err) {
-        if (!silent) {
-          showToast(err instanceof Error ? err.message : 'Unable to run multi-source scraper.');
-        }
-      } finally {
-        setSyncingConnectors(false);
-      }
-    },
-    [allPlaylists, pushNav, resolveBatchAudioForSongs, showToast]
-  );
-
-  useEffect(() => {
-    if (autoLoading || autoPlaylists.length === 0 || didAutoSyncConnectorsRef.current) return;
-    didAutoSyncConnectorsRef.current = true;
-    void handleSyncConnectorsToPlaylists(undefined, true);
-  }, [autoLoading, autoPlaylists.length, handleSyncConnectorsToPlaylists]);
-
   const mobileTabs: Array<{ id: ActiveView; label: string; icon: typeof Home }> = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'search', label: 'Search', icon: Search },
-    { id: 'spotify', label: 'Spotify', icon: ListMusic },
+    { id: 'spotify', label: 'Explore', icon: ListMusic },
     { id: 'library', label: 'Library', icon: Library },
-    { id: 'local', label: 'Local', icon: HardDrive },
   ];
 
   const isMobileSubView =
     activeView === 'playlist' ||
     activeView === 'artist' ||
     activeView === 'liked' ||
-    activeView === 'player' ||
-    activeView === 'scrapers';
+    activeView === 'player';
 
   const mobileHeaderTitle =
     activeView === 'playlist'
@@ -1995,38 +1732,20 @@ export default function App() {
       ? 'Liked Songs'
       : activeView === 'player'
       ? 'Now Playing'
-      : activeView === 'scrapers'
-      ? 'Scraper Studio'
       : activeView === 'search'
       ? 'Search'
       : activeView === 'spotify'
       ? 'Spotify Tamil'
       : activeView === 'library'
       ? 'Your Library'
-      : activeView === 'local'
-      ? 'Local 320 kbps'
       : 'IsaiStream';
+
+  const offlineActivePlaylistRecord = activePlaylist
+    ? offlineSnapshot.playlists.find((p) => p.playlistId === activePlaylist.id)
+    : undefined;
 
   return (
     <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-black text-white">
-      {/* Global Hidden Audio File Picker for One-Tap Local 320kbps Matching */}
-      <input
-        ref={quickFileInputRef}
-        type="file"
-        accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const files = e.target.files;
-          const targetSong = pendingAttachSongRef.current;
-          pendingAttachSongRef.current = null;
-          if (files && files.length > 0) {
-            handleAddLocalFiles(files, undefined, targetSong);
-          }
-          e.target.value = '';
-        }}
-      />
-
       {/* Shared HTML5 Audio Element */}
       <audio
         ref={audioRef}
@@ -2041,18 +1760,15 @@ export default function App() {
         }}
         onEnded={handleAudioEnded}
         onError={() => {
-          if (hlsRef.current) return;
+          if (hlsRef.current || currentSongIsOffline) return;
           if (resolvedCurrentSong && resolvedCurrentSong.streamUrl) {
-            setAudioError('Direct stream failed. Refreshing JioSaavnPy & GaanaPy full track...');
+            setAudioError('Refreshing audio stream...');
             void fetchResolvedAudioForSong(resolvedCurrentSong, true).then(({ binding }) => {
               if (!binding) {
-                setAudioError('Playback failed. Please attach a local MP3 or try another track.');
+                setAudioError('Playback failed. Please try another track.');
                 return;
               }
-              if (
-                binding.streamUrl &&
-                binding.streamUrl !== resolvedCurrentSong.streamUrl
-              ) {
+              if (binding.streamUrl && binding.streamUrl !== resolvedCurrentSong.streamUrl) {
                 setCurrentSong((prev) =>
                   prev && prev.id === resolvedCurrentSong.id
                     ? {
@@ -2073,9 +1789,8 @@ export default function App() {
                 );
                 setAudioError(null);
                 setIsPlaying(true);
-                showToast(`Recovered full track from ${binding.sourceLabel}`);
               } else {
-                setAudioError('Playback failed. Please attach a local MP3 or try another track.');
+                setAudioError('Playback failed. Please try another track.');
               }
             });
           }
@@ -2090,16 +1805,19 @@ export default function App() {
           autoPlaylists={resolvedAutoPlaylists}
           customPlaylists={resolvedCustomPlaylists}
           likedCount={likedSongs.length}
+          downloadedTracksCount={offlineSnapshot.tracks.length}
+          downloadedBytes={offlineSnapshot.totalBytes}
+          downloadedPlaylistIds={offlineSnapshot.downloadedPlaylistIds}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           onNavigate={handleNavigate}
+          onOpenDownloads={handleOpenDownloads}
           onOpenAutoBuilder={() => setAutoBuilderOpen(true)}
-          onOpenAddMp3={() => setAddMp3Open(true)}
         />
 
         {/* Main Content Viewport */}
         <div className="flex-1 min-w-0 flex flex-col bg-[#121212] lg:rounded-lg overflow-hidden">
-          {/* Android / Mobile Native App Top Bar (Clean, Organized, Zero Clutter) */}
+          {/* Mobile Native App Top Bar */}
           <header className="lg:hidden h-14 shrink-0 px-3.5 bg-[#121212]/95 backdrop-blur-md flex items-center gap-2.5 z-20 border-b border-white/[0.05]">
             {isMobileSubView ? (
               <>
@@ -2153,7 +1871,7 @@ export default function App() {
                       role="tab"
                       aria-selected={homeTab === tab.id}
                       onClick={() => setHomeTab(tab.id)}
-                      className={`min-h-[34px] px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                         homeTab === tab.id
                           ? 'bg-[#1DB954] text-black'
                           : 'bg-[#242424] text-zinc-200 active:bg-[#333]'
@@ -2201,7 +1919,6 @@ export default function App() {
           {/* Desktop Spotify Top Navigation Bar */}
           <header className="hidden lg:flex h-16 shrink-0 px-6 bg-[#121212]/90 backdrop-blur-md items-center justify-between gap-4 z-20">
             <div className="flex items-center gap-2 min-w-0 flex-1">
-              {/* Back & Forward History Controls */}
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
@@ -2225,7 +1942,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Home Button */}
               <button
                 type="button"
                 onClick={() => handleNavigate('home')}
@@ -2240,7 +1956,6 @@ export default function App() {
                 <Home className="w-4 h-4" />
               </button>
 
-              {/* Spotify Pill Search Bar */}
               <form onSubmit={handleQuickTopSearch} className="relative flex-1 max-w-sm">
                 <Search className="w-4 h-4 text-[#B3B3B3] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <label htmlFor="topbar-search" className="sr-only">
@@ -2267,7 +1982,6 @@ export default function App() {
               </form>
             </div>
 
-            {/* Right Quick Controls */}
             <div className="flex items-center gap-2 shrink-0">
               {resolvedCurrentSong ? (
                 <button
@@ -2334,7 +2048,11 @@ export default function App() {
                 loadingDirectoryId={loadingDirectoryId}
                 featuredSongs={resolvedFeaturedSongs}
                 recentlyPlayed={resolvedRecentlyPlayed}
-                localSongsCount={localSongs.length}
+                downloadedTracksCount={offlineSnapshot.tracks.length}
+                downloadedBytes={offlineSnapshot.totalBytes}
+                downloadedPlaylistIds={offlineSnapshot.downloadedPlaylistIds}
+                isSongDownloaded={isSongDownloaded}
+                downloadingSongIds={downloadingSongIds}
                 loading={autoLoading}
                 currentSongId={resolvedCurrentSong?.id}
                 isPlaying={isPlaying}
@@ -2343,7 +2061,9 @@ export default function App() {
                 onPlayPlaylist={(pl) => handlePlayPlaylist(pl, false)}
                 onOpenDirectoryPlaylist={handleOpenDirectoryPlaylist}
                 onOpenSpotifyView={() => handleNavigate('spotify')}
-                onOpenLocalView={() => handleNavigate('local')}
+                onOpenDownloads={handleOpenDownloads}
+                onDownloadSong={(s) => void handleDownloadSong(s)}
+                onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
                 onSelectArtist={handleSelectArtist}
                 onPlaySong={handlePlaySong}
                 onToggleLike={handleToggleLike}
@@ -2362,6 +2082,10 @@ export default function App() {
                 currentSongId={resolvedCurrentSong?.id}
                 isPlaying={isPlaying}
                 likedSongIds={likedSongIds}
+                isSongDownloaded={isSongDownloaded}
+                downloadingSongIds={downloadingSongIds}
+                onDownloadSong={(s) => void handleDownloadSong(s)}
+                onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
                 onSearch={handleSearch}
                 onSelectArtist={handleSelectArtist}
                 onPlaySong={handlePlaySong}
@@ -2388,6 +2112,10 @@ export default function App() {
                 isShuffle={isShuffle}
                 repeatMode={repeatMode}
                 isLiked={resolvedCurrentSong ? likedSongIds.has(resolvedCurrentSong.id) : false}
+                isDownloaded={currentSongIsOffline}
+                isDownloading={Boolean(
+                  resolvedCurrentSong && downloadingSongIds.has(resolvedCurrentSong.id)
+                )}
                 currentTime={currentTime}
                 duration={duration}
                 volume={volume}
@@ -2396,12 +2124,15 @@ export default function App() {
                 queue={resolvedQueue}
                 recentlyPlayed={resolvedRecentlyPlayed}
                 likedSongIds={likedSongIds}
+                isSongDownloaded={isSongDownloaded}
                 onTogglePlay={handleTogglePlayCurrent}
                 onNext={handleNext}
                 onPrev={handlePrev}
                 onToggleShuffle={() => setIsShuffle((s) => !s)}
                 onCycleRepeat={handleCycleRepeat}
                 onToggleLike={handleToggleLike}
+                onDownloadSong={(s) => void handleDownloadSong(s)}
+                onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
                 onSeek={handleSeek}
                 onChangeVolume={handleChangeVolume}
                 onToggleMute={handleToggleMute}
@@ -2410,21 +2141,23 @@ export default function App() {
                 onPlaySong={handlePlaySong}
                 onOpenFullScreen={() => setFullScreenOpen(true)}
                 onBrowseHome={() => handleNavigate('home')}
-                onAttachLocalFile={handleRequestAttachLocalFile}
-                onScrapeSong={handleScrapeSongMultiSource}
-                onOpenScraperStudio={() => handleNavigate('scrapers')}
               />
             ) : null}
 
             {activeView === 'library' ? (
               <LibraryView
+                activeFilter={libraryFilter}
+                onChangeFilter={setLibraryFilter}
                 autoPlaylists={resolvedAutoPlaylists}
                 customPlaylists={resolvedCustomPlaylists}
                 likedSongs={resolvedLikedSongs}
                 recentlyPlayed={resolvedRecentlyPlayed}
-                savedLinksCount={
-                  Object.keys(resolvedAudioBindings).filter((k) => k.includes('::')).length
-                }
+                offlinePlaylists={offlineSnapshot.playlists}
+                offlineTracks={offlineSnapshot.tracks}
+                offlineTotalBytes={offlineSnapshot.totalBytes}
+                downloadedPlaylistIds={offlineSnapshot.downloadedPlaylistIds}
+                isSongDownloaded={isSongDownloaded}
+                downloadingSongIds={downloadingSongIds}
                 currentSongId={resolvedCurrentSong?.id}
                 isPlaying={isPlaying}
                 likedSongIds={likedSongIds}
@@ -2435,112 +2168,10 @@ export default function App() {
                 onToggleLike={handleToggleLike}
                 onRequestAddToPlaylist={(s) => setSongToAdd(s)}
                 onOpenAutoBuilder={() => setAutoBuilderOpen(true)}
-                onExportAndroidSync={async () => {
-                  try {
-                    const res = await fetch('/api/tamil/saved-tracks');
-                    const serverData = res.ok
-                      ? await readJsonSafe<{
-                          tracks?: SavedStreamBinding[];
-                          playlists?: Playlist[];
-                        }>(res)
-                      : {};
-                    const tracksMap = new Map<string, SavedStreamBinding>();
-                    for (const t of serverData.tracks ?? []) {
-                      const tk = buildClientTrackKey(t.title, t.artist);
-                      if (tk) tracksMap.set(tk, t);
-                    }
-                    for (const val of Object.values(resolvedAudioBindings)) {
-                      if (!val?.title || !val.streamUrl) continue;
-                      const tk = buildClientTrackKey(val.title, val.artist);
-                      if (tk && !tracksMap.has(tk)) tracksMap.set(tk, val);
-                    }
-                    const payload = {
-                      version: 1,
-                      exportedAt: new Date().toISOString(),
-                      tracks: Array.from(tracksMap.values()),
-                      customPlaylists: resolvedCustomPlaylists,
-                      likedSongs: resolvedLikedSongs,
-                    };
-                    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-                      type: 'application/json;charset=utf-8',
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'isaistream-android-sync.json';
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    URL.revokeObjectURL(url);
-                    showToast(
-                      `Exported ${payload.tracks.length} saved song links & playlists for Android/backup`
-                    );
-                  } catch {
-                    showToast('Failed to export sync JSON.');
-                  }
-                }}
-                onImportAndroidSync={async (file) => {
-                  try {
-                    const raw = await file.text();
-                    const parsed = JSON.parse(raw) as {
-                      tracks?: Array<SavedStreamBinding & { audioFormat?: string; artwork?: string }>;
-                      customPlaylists?: Playlist[];
-                      likedSongs?: Song[];
-                    };
-                    const incomingTracks = Array.isArray(parsed.tracks) ? parsed.tracks : [];
-                    let importedCount = 0;
-                    if (incomingTracks.length > 0) {
-                      const syncRes = await fetch('/api/tamil/saved-tracks/import', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ tracks: incomingTracks }),
-                      });
-                      if (syncRes.ok) {
-                        const out = await readJsonSafe<{ imported?: number }>(syncRes);
-                        importedCount = out.imported ?? incomingTracks.length;
-                      }
-                      setResolvedAudioBindings((prev) => {
-                        const next = { ...prev };
-                        for (const t of incomingTracks) {
-                          if (!t?.title || !t?.streamUrl || isPreviewStreamUrl(t.streamUrl)) continue;
-                          const tk = buildClientTrackKey(t.title, t.artist);
-                          if (!tk) continue;
-                          next[tk] = {
-                            playbackType: t.playbackType || 'jiosaavn-aac',
-                            streamUrl: t.streamUrl,
-                            isHls: Boolean(t.isHls) || t.playbackType === 'gaana-hls',
-                            durationSec: t.durationSec,
-                            sourceLabel: t.sourceLabel || 'Saved Link · Full Audio',
-                            bitrateLabel: t.bitrateLabel || t.audioFormat || '320 kbps AAC',
-                            imageUrl: t.imageUrl || t.artwork,
-                            isPreview: false,
-                            title: t.title,
-                            artist: t.artist,
-                            savedAt: t.savedAt || new Date().toISOString(),
-                          };
-                        }
-                        return next;
-                      });
-                    }
-                    if (Array.isArray(parsed.customPlaylists) && parsed.customPlaylists.length > 0) {
-                      setCustomPlaylists((prev) => {
-                        const existingIds = new Set(prev.map((p) => p.id));
-                        const additions = parsed.customPlaylists!.filter((p) => !existingIds.has(p.id));
-                        return [...additions, ...prev];
-                      });
-                    }
-                    if (Array.isArray(parsed.likedSongs) && parsed.likedSongs.length > 0) {
-                      setLikedSongs((prev) => {
-                        const existingIds = new Set(prev.map((s) => s.id));
-                        const additions = parsed.likedSongs!.filter((s) => !existingIds.has(s.id));
-                        return [...additions, ...prev];
-                      });
-                    }
-                    showToast(`Synced ${importedCount} saved song links from JSON backup`);
-                  } catch {
-                    showToast('Invalid sync JSON file.');
-                  }
-                }}
+                onDownloadSong={(s) => void handleDownloadSong(s)}
+                onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
+                onDeleteOfflinePlaylist={(id, name) => void handleDeleteOfflinePlaylist(id, name)}
+                onClearAllOffline={() => void handleClearAllOffline()}
               />
             ) : null}
 
@@ -2551,38 +2182,16 @@ export default function App() {
                 currentSongId={resolvedCurrentSong?.id}
                 isPlaying={isPlaying}
                 likedSongIds={likedSongIds}
+                isSongDownloaded={isSongDownloaded}
+                downloadingSongIds={downloadingSongIds}
+                onDownloadSong={(s) => void handleDownloadSong(s)}
+                onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
                 onPlaySong={handlePlaySong}
                 onPlayPlaylist={handlePlayPlaylist}
                 onToggleLike={handleToggleLike}
                 onRequestAddToPlaylist={(s) => setSongToAdd(s)}
                 onSaveArtistPlaylist={handleCreatePlaylistFromResults}
                 onSearchAlbum={handleSearch}
-              />
-            ) : null}
-
-            {activeView === 'local' ? (
-              <LocalAudioView
-                playlists={allPlaylists}
-                localSongs={localSongs}
-                matchedCatalogCount={matchedCatalogCount}
-                currentSongId={resolvedCurrentSong?.id}
-                isPlaying={isPlaying}
-                likedSongIds={likedSongIds}
-                onPlaySong={handlePlaySong}
-                onToggleLike={handleToggleLike}
-                onRequestAddToPlaylist={(s) => setSongToAdd(s)}
-                onAddLocalFiles={(files, targetId) => handleAddLocalFiles(files, targetId)}
-                onAddCustomMp3={handleAddCustomMp3}
-              />
-            ) : null}
-
-            {activeView === 'scrapers' ? (
-              <ScraperDashboardView
-                playlists={allPlaylists}
-                onConfirmMatchToPlaylist={handleConfirmMatchToPlaylist}
-                onAddExtractedToPlaylist={handleAddExtractedToPlaylist}
-                onSyncConnectors={() => void handleSyncConnectorsToPlaylists(undefined, false)}
-                syncingConnectors={syncingConnectors}
               />
             ) : null}
 
@@ -2593,19 +2202,24 @@ export default function App() {
                 currentSongId={resolvedCurrentSong?.id}
                 isPlaying={isPlaying}
                 likedSongIds={likedSongIds}
+                isPlaylistDownloaded={offlineSnapshot.downloadedPlaylistIds.has(activePlaylist.id)}
+                offlinePlaylistSizeBytes={offlineActivePlaylistRecord?.sizeBytes ?? 0}
+                playlistDownloadProgress={playlistDownloadProgress}
+                isSongDownloaded={isSongDownloaded}
+                downloadingSongIds={downloadingSongIds}
+                onDownloadPlaylist={(pl) => void handleDownloadPlaylist(pl)}
+                onCancelPlaylistDownload={handleCancelPlaylistDownload}
+                onDeleteOfflinePlaylist={(id, name) => void handleDeleteOfflinePlaylist(id, name)}
+                onDownloadSong={(s) => void handleDownloadSong(s)}
+                onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
                 onPlayPlaylist={handlePlayPlaylist}
                 onPlaySong={handlePlaySong}
                 onToggleLike={handleToggleLike}
                 onRequestAddToPlaylist={(s) => setSongToAdd(s)}
-                onAttachLocalFile={handleRequestAttachLocalFile}
                 onSelectArtist={handleSelectArtist}
                 onDeletePlaylist={handleDeletePlaylist}
                 onRefreshPlaylist={handleRefreshSinglePlaylist}
-                onSyncConnector={(plId) => void handleSyncConnectorsToPlaylists(plId, false)}
-                onMakeAllPlayable={handleMakePlaylistPlayable}
                 refreshing={refreshingPlaylistId === activePlaylist.id}
-                syncingConnector={syncingConnectors}
-                makingPlayable={makingPlayablePlaylistId === activePlaylist.id}
               />
             ) : null}
 
@@ -2636,6 +2250,10 @@ export default function App() {
                     currentSongId={resolvedCurrentSong?.id}
                     isPlaying={isPlaying}
                     likedSongIds={likedSongIds}
+                    isSongDownloaded={isSongDownloaded}
+                    downloadingSongIds={downloadingSongIds}
+                    onDownloadSong={(s) => void handleDownloadSong(s)}
+                    onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
                     onPlaySong={handlePlaySong}
                     onToggleLike={handleToggleLike}
                     onRequestAddToPlaylist={(s) => setSongToAdd(s)}
@@ -2655,20 +2273,23 @@ export default function App() {
           currentSong={resolvedCurrentSong}
           isPlaying={isPlaying}
           isResolving={Boolean(resolvedCurrentSong && resolvingSongId === resolvedCurrentSong.id)}
+          isDownloaded={currentSongIsOffline}
+          isDownloading={Boolean(
+            resolvedCurrentSong && downloadingSongIds.has(resolvedCurrentSong.id)
+          )}
           queue={resolvedQueue}
           recentlyPlayed={resolvedRecentlyPlayed}
           likedSongIds={likedSongIds}
           onClose={() => setRightPanelOpen(false)}
           onPlaySong={handlePlaySong}
           onToggleLike={handleToggleLike}
+          onDownloadSong={(s) => void handleDownloadSong(s)}
+          onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
           onSelectArtist={handleSelectArtist}
-          onAttachLocalFile={handleRequestAttachLocalFile}
-          onScrapeSong={handleScrapeSongMultiSource}
-          onOpenScraperStudio={() => handleNavigate('scrapers')}
         />
       </div>
 
-      {/* Persistent Bottom Player (Floating Android Mini-Player + Desktop 3-Zone Bar) */}
+      {/* Persistent Bottom Player */}
       <PlayerBar
         currentSong={resolvedCurrentSong}
         isPlaying={isPlaying}
@@ -2676,6 +2297,10 @@ export default function App() {
         isShuffle={isShuffle}
         repeatMode={repeatMode}
         isLiked={resolvedCurrentSong ? likedSongIds.has(resolvedCurrentSong.id) : false}
+        isDownloaded={currentSongIsOffline}
+        isDownloading={Boolean(
+          resolvedCurrentSong && downloadingSongIds.has(resolvedCurrentSong.id)
+        )}
         rightPanelOpen={rightPanelOpen}
         playerPageActive={activeView === 'player'}
         currentTime={currentTime}
@@ -2689,6 +2314,8 @@ export default function App() {
         onToggleShuffle={() => setIsShuffle((s) => !s)}
         onCycleRepeat={handleCycleRepeat}
         onToggleLike={handleToggleLike}
+        onDownloadSong={(s) => void handleDownloadSong(s)}
+        onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
         onSeek={handleSeek}
         onChangeVolume={handleChangeVolume}
         onToggleMute={handleToggleMute}
@@ -2696,14 +2323,12 @@ export default function App() {
         onOpenFullScreen={() => setFullScreenOpen(true)}
         onOpenPlayerPage={() => handleNavigate('player')}
         onSelectArtist={handleSelectArtist}
-        onAttachLocalFile={handleRequestAttachLocalFile}
-        onScrapeSong={handleScrapeSongMultiSource}
       />
 
-      {/* Spotify Android 5-Tab Bottom Navigation Bar */}
+      {/* Spotify Mobile 4-Tab Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden h-[56px] pb-safe shrink-0 bg-black/95 border-t border-white/[0.08] grid grid-cols-5 items-center px-1 z-30"
+        className="lg:hidden h-[58px] pb-safe shrink-0 bg-black/95 border-t border-white/[0.08] grid grid-cols-4 items-center px-2 z-30"
       >
         {mobileTabs.map((tab) => {
           const Icon = tab.icon;
@@ -2719,7 +2344,7 @@ export default function App() {
               }`}
             >
               <Icon className={`w-5 h-5 ${isActive ? 'text-[#1DB954]' : ''}`} />
-              <span className={`text-[10px] leading-none ${isActive ? 'font-bold text-white' : 'font-medium'}`}>
+              <span className={`text-[11px] leading-none ${isActive ? 'font-bold text-white' : 'font-medium'}`}>
                 {tab.label}
               </span>
             </button>
@@ -2736,6 +2361,10 @@ export default function App() {
         isShuffle={isShuffle}
         repeatMode={repeatMode}
         isLiked={resolvedCurrentSong ? likedSongIds.has(resolvedCurrentSong.id) : false}
+        isDownloaded={currentSongIsOffline}
+        isDownloading={Boolean(
+          resolvedCurrentSong && downloadingSongIds.has(resolvedCurrentSong.id)
+        )}
         currentTime={currentTime}
         duration={duration}
         volume={volume}
@@ -2747,12 +2376,12 @@ export default function App() {
         onToggleShuffle={() => setIsShuffle((s) => !s)}
         onCycleRepeat={handleCycleRepeat}
         onToggleLike={handleToggleLike}
+        onDownloadSong={(s) => void handleDownloadSong(s)}
+        onDeleteOfflineSong={(s) => void handleDeleteOfflineSong(s)}
         onSeek={handleSeek}
         onChangeVolume={handleChangeVolume}
         onToggleMute={handleToggleMute}
         onSelectArtist={handleSelectArtist}
-        onAttachLocalFile={handleRequestAttachLocalFile}
-        onScrapeSong={handleScrapeSongMultiSource}
       />
 
       {/* Toast Notification */}
@@ -2771,13 +2400,6 @@ export default function App() {
         open={autoBuilderOpen}
         onClose={() => setAutoBuilderOpen(false)}
         onGenerated={handleGeneratedPlaylist}
-      />
-
-      <AddMp3Modal
-        open={addMp3Open}
-        playlists={allPlaylists}
-        onClose={() => setAddMp3Open(false)}
-        onAdd={handleAddCustomMp3}
       />
 
       <AddToPlaylistModal

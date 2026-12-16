@@ -1,6 +1,7 @@
-import { Disc3, HardDriveUpload, ListMusic, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { ArrowDownCircle, Disc3, ListMusic, Play, RefreshCw, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import type { Playlist, Song, SpotifyDirectoryItem } from '../types/music';
+import { formatOfflineBytes } from '../utils/offlineStore';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
 
@@ -15,7 +16,11 @@ interface HomeViewProps {
   loadingDirectoryId: string | null;
   featuredSongs: Song[];
   recentlyPlayed: Song[];
-  localSongsCount: number;
+  downloadedTracksCount: number;
+  downloadedBytes: number;
+  downloadedPlaylistIds: Set<string>;
+  isSongDownloaded: (song: Song) => boolean;
+  downloadingSongIds: Set<string>;
   loading: boolean;
   currentSongId?: string | null;
   isPlaying: boolean;
@@ -24,7 +29,9 @@ interface HomeViewProps {
   onPlayPlaylist: (playlist: Playlist) => void;
   onOpenDirectoryPlaylist: (item: SpotifyDirectoryItem) => void;
   onOpenSpotifyView: () => void;
-  onOpenLocalView: () => void;
+  onOpenDownloads: () => void;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onSelectArtist: (artistName: string) => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onToggleLike: (song: Song) => void;
@@ -52,7 +59,11 @@ export function HomeView({
   loadingDirectoryId,
   featuredSongs,
   recentlyPlayed,
-  localSongsCount,
+  downloadedTracksCount,
+  downloadedBytes,
+  downloadedPlaylistIds,
+  isSongDownloaded,
+  downloadingSongIds,
   loading,
   currentSongId,
   isPlaying,
@@ -61,7 +72,9 @@ export function HomeView({
   onPlayPlaylist,
   onOpenDirectoryPlaylist,
   onOpenSpotifyView,
-  onOpenLocalView,
+  onOpenDownloads,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onSelectArtist,
   onPlaySong,
   onToggleLike,
@@ -81,8 +94,8 @@ export function HomeView({
   const showMoods = homeTab === 'all' || homeTab === 'moods';
 
   return (
-    <div className="space-y-6 sm:space-y-8 pb-6 sm:pb-10">
-      {/* Desktop Home Category Filter Tabs (Mobile uses sticky Android header chips) */}
+    <div className="space-y-5 sm:space-y-8 pb-6 sm:pb-10">
+      {/* Desktop Home Category Filter Tabs */}
       <div
         className="hidden lg:flex flex-wrap items-center gap-2"
         role="tablist"
@@ -113,9 +126,9 @@ export function HomeView({
         ))}
       </div>
 
-      {/* Desktop / Tablet Editorial Hero Spotlight (hidden on phones so Android 2-col Jump Back In leads above the fold) */}
+      {/* Desktop / Tablet Editorial Hero Spotlight */}
       {homeTab === 'all' ? (
-        <section className="hidden sm:flex relative rounded-2xl overflow-hidden border border-white/10 bg-zinc-900 min-h-[260px] flex-col justify-end">
+        <section className="hidden sm:flex relative rounded-2xl overflow-hidden border border-white/10 bg-zinc-900 min-h-[250px] flex-col justify-end">
           <img
             src="/src/assets/images/tamil_trending_hero_1797350806867.jpg"
             alt="Tamil music studio mixing console"
@@ -126,13 +139,13 @@ export function HomeView({
 
           <div className="relative z-10 p-6 sm:p-8 flex flex-col justify-end">
             <p className="text-xs font-medium text-emerald-400">
-              Tamil Songs Only · Spotify Catalog &amp; Local 320 kbps Audio Studio
+              Tamil Songs Only · Stream &amp; Offline Playlists
             </p>
             <h1 className="mt-2 font-display text-3xl sm:text-4xl font-bold text-white tracking-tight max-w-2xl text-balance">
-              Kollywood Playlists &amp; High-Bitrate Local Player
+              Kollywood Playlists &amp; Offline Listening
             </h1>
             <p className="mt-2 text-sm text-zinc-300 max-w-xl">
-              Explore {spotifyDirectory.length || 87} curated Spotify Tamil playlists, build automated composer mixes, and auto-match your device&apos;s 320 kbps MP3 / FLAC library for native playback.
+              Explore {spotifyDirectory.length || 87} curated Tamil playlists, build automated composer mixes, and save full playlists offline for uninterrupted playback anywhere.
             </p>
             <div className="mt-5 flex flex-wrap items-center gap-3">
               {heroPlaylist ? (
@@ -155,12 +168,14 @@ export function HomeView({
               </button>
               <button
                 type="button"
-                onClick={onOpenLocalView}
+                onClick={onOpenDownloads}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 border border-white/15 text-zinc-100 text-sm font-medium transition-colors whitespace-nowrap"
               >
-                <HardDriveUpload className="w-4 h-4 text-[#1DB954]" />
+                <ArrowDownCircle className="w-4 h-4 text-[#1DB954]" />
                 <span>
-                  {localSongsCount > 0 ? `Local 320kbps (${localSongsCount})` : 'Load Local 320kbps'}
+                  {downloadedTracksCount > 0
+                    ? `Offline (${downloadedTracksCount})`
+                    : 'Offline Downloads'}
                 </span>
               </button>
               <button
@@ -176,7 +191,7 @@ export function HomeView({
         </section>
       ) : null}
 
-      {/* Spotify Android 2-Column Compact Quick-Play Grid (Above the Fold on Mobile!) */}
+      {/* Mobile & Desktop 2-Column Compact Quick-Play Grid */}
       {showPlaylists ? (
         <section aria-labelledby="quick-mixes-heading">
           <div className="flex items-center justify-between mb-3 sm:mb-4">
@@ -204,69 +219,75 @@ export function HomeView({
             </div>
           ) : (
             <div className="grid grid-cols-2 xl:grid-cols-3 gap-2 sm:gap-3">
-              {allPlaylists.slice(0, 6).map((pl) => (
-                <div
-                  key={pl.id}
-                  className="group flex items-center justify-between rounded-md bg-[#242424] hover:bg-[#2e2e2e] active:bg-[#333] overflow-hidden transition-colors h-14 sm:h-16"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenPlaylist(pl.id)}
-                    className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0 h-full text-left pr-2 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+              {allPlaylists.slice(0, 6).map((pl) => {
+                const isDownloaded = downloadedPlaylistIds.has(pl.id);
+                return (
+                  <div
+                    key={pl.id}
+                    className="group flex items-center justify-between rounded-md bg-[#242424] hover:bg-[#2e2e2e] active:bg-[#333] overflow-hidden transition-colors h-14 sm:h-16"
                   >
-                    <CoverArt
-                      src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
-                      alt={pl.name}
-                      accentColor={pl.accentColor}
-                      className="w-14 h-14 sm:w-16 sm:h-16 rounded-none shrink-0"
-                    />
-                    <div className="min-w-0 py-1">
-                      <p className="text-[12px] sm:text-sm font-bold text-white line-clamp-2 sm:truncate leading-tight">
-                        {pl.name}
-                      </p>
-                      <p className="hidden sm:block text-xs text-zinc-400 truncate font-mono-tabular mt-0.5">
-                        {pl.songs.length} Tamil tracks
-                      </p>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onPlayPlaylist(pl)}
-                    aria-label={`Play ${pl.name}`}
-                    className="hidden sm:flex mr-3 w-10 h-10 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                  >
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlaylist(pl.id)}
+                      className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0 h-full text-left pr-2 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                    >
+                      <CoverArt
+                        src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
+                        alt={pl.name}
+                        accentColor={pl.accentColor}
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-none shrink-0"
+                      />
+                      <div className="min-w-0 py-1">
+                        <p className="text-[12px] sm:text-sm font-bold text-white line-clamp-2 sm:truncate leading-tight">
+                          {pl.name}
+                        </p>
+                        <p className="hidden sm:flex items-center gap-1 text-xs text-zinc-400 truncate font-mono-tabular mt-0.5">
+                          {isDownloaded ? (
+                            <ArrowDownCircle className="w-3 h-3 text-[#1DB954] shrink-0" />
+                          ) : null}
+                          <span>{pl.songs.length} Tamil tracks</span>
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onPlayPlaylist(pl)}
+                      aria-label={`Play ${pl.name}`}
+                      className="hidden sm:flex mr-3 w-10 h-10 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                    >
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
       ) : null}
 
-      {/* Mobile Compact Local 320kbps Quick Card (Only shown on small phones when no local files loaded yet) */}
-      {homeTab === 'all' && localSongsCount === 0 ? (
+      {/* Mobile Compact Offline Downloads Banner (shown on mobile when offline downloads exist) */}
+      {homeTab === 'all' && downloadedTracksCount > 0 ? (
         <button
           type="button"
-          onClick={onOpenLocalView}
-          className="sm:hidden w-full flex items-center justify-between gap-3 rounded-xl bg-gradient-to-r from-[#1DB954]/20 via-[#1d2a22] to-[#1e1e1e] border border-[#1DB954]/25 px-3.5 py-3 text-left active:scale-[0.99] transition-transform"
+          onClick={onOpenDownloads}
+          className="sm:hidden w-full flex items-center justify-between gap-3 rounded-xl bg-gradient-to-r from-[#1DB954]/20 via-[#1a261f] to-[#1e1e1e] border border-[#1DB954]/25 px-3.5 py-3 text-left active:scale-[0.99] transition-transform"
         >
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-[#1DB954]/20 flex items-center justify-center shrink-0">
-              <HardDriveUpload className="w-5 h-5 text-[#1DB954]" />
+              <ArrowDownCircle className="w-5 h-5 text-[#1DB954]" />
             </div>
             <div className="min-w-0">
-              <p className="text-[13px] font-bold text-white truncate">Play Local 320 kbps Tamil MP3s</p>
+              <p className="text-[13px] font-bold text-white truncate">Offline Music Ready</p>
               <p className="text-[11px] text-zinc-300 truncate">
-                Auto-matches your phone&apos;s MP3/FLAC files to playlists
+                {downloadedTracksCount} {downloadedTracksCount === 1 ? 'song' : 'songs'} · {formatOfflineBytes(downloadedBytes)}
               </p>
             </div>
           </div>
-          <span className="text-xs font-bold text-[#1DB954] shrink-0">Load</span>
+          <span className="text-xs font-bold text-[#1DB954] shrink-0">Open</span>
         </button>
       ) : null}
 
-      {/* Spotify Tamil Playlists — Horizontal Swipeable Carousel on Android, Grid on Desktop */}
+      {/* Spotify Tamil Playlists — Horizontal Swipeable Carousel on Mobile, Grid on Desktop */}
       {showPlaylists && spotifyDirectory.length > 0 ? (
         <section aria-labelledby="spotify-tamil-preview-heading">
           <div className="flex items-center justify-between gap-3 mb-3 sm:mb-4">
@@ -275,7 +296,7 @@ export function HomeView({
                 Spotify Tamil Playlists
               </h2>
               <p className="hidden sm:block text-xs text-zinc-400 mt-0.5">
-                {spotifyDirectory.length} curated Spotify Tamil playlists with instant local 320 kbps matching
+                {spotifyDirectory.length} curated Tamil playlists ready to stream or save offline
               </p>
             </div>
             <button
@@ -328,7 +349,7 @@ export function HomeView({
         </section>
       ) : null}
 
-      {/* Popular Tamil Music Directors — Swipeable Circular Avatars on Android */}
+      {/* Popular Tamil Music Directors */}
       {showComposers ? (
         <section aria-labelledby="popular-composers-heading">
           <div className="mb-3 sm:mb-4">
@@ -361,7 +382,7 @@ export function HomeView({
         </section>
       ) : null}
 
-      {/* Recently Played Strip — Swipeable on Mobile */}
+      {/* Recently Played Strip */}
       {homeTab === 'all' && recentlyPlayed.length > 0 ? (
         <section aria-labelledby="recently-played-heading">
           <div className="mb-3 sm:mb-4">
@@ -391,7 +412,7 @@ export function HomeView({
         </section>
       ) : null}
 
-      {/* Auto-Generated Tamil Mixes Shelf — Swipeable on Mobile */}
+      {/* Auto-Generated Tamil Mixes Shelf */}
       {showPlaylists ? (
         <section aria-labelledby="auto-playlists-heading">
           <div className="flex items-center justify-between mb-3 sm:mb-4">
@@ -414,46 +435,57 @@ export function HomeView({
           </div>
 
           <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 -mx-4 px-4 pb-1 no-scrollbar sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
-            {autoPlaylists.map((pl) => (
-              <div
-                key={pl.id}
-                className="group w-[142px] shrink-0 snap-start sm:w-auto rounded-lg sm:rounded-xl sm:bg-zinc-900/60 sm:hover:bg-zinc-900 sm:border sm:border-white/[0.06] sm:p-3.5 transition-colors flex flex-col"
-              >
-                <div className="relative mb-2 sm:mb-3">
+            {autoPlaylists.map((pl) => {
+              const isDownloaded = downloadedPlaylistIds.has(pl.id);
+              return (
+                <div
+                  key={pl.id}
+                  className="group w-[142px] shrink-0 snap-start sm:w-auto rounded-lg sm:rounded-xl sm:bg-zinc-900/60 sm:hover:bg-zinc-900 sm:border sm:border-white/[0.06] sm:p-3.5 transition-colors flex flex-col"
+                >
+                  <div className="relative mb-2 sm:mb-3">
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlaylist(pl.id)}
+                      aria-label={`Open ${pl.name}`}
+                      className="block w-full text-left"
+                    >
+                      <CoverArt
+                        src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
+                        alt={pl.name}
+                        accentColor={pl.accentColor}
+                        className="w-full aspect-square rounded-lg"
+                      />
+                    </button>
+                    {isDownloaded ? (
+                      <span
+                        title="Downloaded offline"
+                        className="absolute left-2 bottom-2 w-6 h-6 rounded-full bg-black/75 text-[#1DB954] flex items-center justify-center"
+                      >
+                        <ArrowDownCircle className="w-4 h-4" />
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => onPlayPlaylist(pl)}
+                      aria-label={`Play ${pl.name}`}
+                      className="hidden sm:flex absolute right-2 bottom-2 w-10 h-10 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black items-center justify-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+                    >
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => onOpenPlaylist(pl.id)}
-                    aria-label={`Open ${pl.name}`}
-                    className="block w-full text-left"
+                    className="text-left font-semibold text-[13px] sm:text-sm text-white truncate hover:underline"
                   >
-                    <CoverArt
-                      src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
-                      alt={pl.name}
-                      accentColor={pl.accentColor}
-                      className="w-full aspect-square rounded-lg"
-                    />
+                    {pl.name}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onPlayPlaylist(pl)}
-                    aria-label={`Play ${pl.name}`}
-                    className="hidden sm:flex absolute right-2 bottom-2 w-10 h-10 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black items-center justify-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
-                  >
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                  </button>
+                  <p className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs text-zinc-400 line-clamp-2 flex-1">
+                    {pl.description}
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenPlaylist(pl.id)}
-                  className="text-left font-semibold text-[13px] sm:text-sm text-white truncate hover:underline"
-                >
-                  {pl.name}
-                </button>
-                <p className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs text-zinc-400 line-clamp-2 flex-1">
-                  {pl.description}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       ) : null}
@@ -467,7 +499,7 @@ export function HomeView({
                 Tamil Top Tracks
               </h2>
               <p className="hidden sm:block text-xs text-zinc-400 mt-0.5">
-                Tap any track to open Now Playing or play matched local 320 kbps files
+                Tap any track to play or save it offline
               </p>
             </div>
           </div>
@@ -484,6 +516,10 @@ export function HomeView({
               currentSongId={currentSongId}
               isPlaying={isPlaying}
               likedSongIds={likedSongIds}
+              isSongDownloaded={isSongDownloaded}
+              downloadingSongIds={downloadingSongIds}
+              onDownloadSong={onDownloadSong}
+              onDeleteOfflineSong={onDeleteOfflineSong}
               onPlaySong={onPlaySong}
               onToggleLike={onToggleLike}
               onRequestAddToPlaylist={onRequestAddToPlaylist}

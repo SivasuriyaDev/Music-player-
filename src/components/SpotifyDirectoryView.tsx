@@ -140,13 +140,13 @@ export function SpotifyDirectoryView({
       <section className="rounded-2xl bg-gradient-to-br from-emerald-950/55 via-[#181818] to-[#181818] border border-white/10 p-4 sm:p-7">
         <div className="max-w-4xl">
           <p className="text-xs font-semibold text-[#1DB954]">
-            {directory.length} Curated Spotify Tamil Playlists · JioSaavnPy &amp; GaanaPy 320 kbps
+            {directory.length} Curated Spotify Tamil Playlists · Full Audio &amp; Offline Ready
           </p>
           <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold text-white tracking-tight text-balance">
             Spotify Tamil Playlist Directory
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">
-            Open any curated or live-imported Spotify Tamil playlist to stream full tracks natively via JioSaavnPy &amp; GaanaPy 320 kbps AAC, or match your local MP3s.
+            Open any curated or live-imported Spotify Tamil playlist to stream full tracks or save playlists for offline playback.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-4 flex flex-col sm:flex-row gap-2.5 sm:gap-3">
@@ -255,7 +255,7 @@ export function SpotifyDirectoryView({
                   : `Results for "${lastSearchedQuery}"`}
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Tap Import to open the playlist and automatically resolve playable JioSaavnPy &amp; GaanaPy 320 kbps streams
+                Tap Import to open the playlist, play full tracks, or download for offline listening
               </p>
             </div>
             {liveResults.length > 0 ? (
@@ -360,7 +360,7 @@ export function SpotifyDirectoryView({
                 All Tamil Playlists ({filteredDirectory.length})
               </h2>
               <p className="hidden sm:block text-xs text-zinc-400 mt-0.5">
-                Tap any playlist to open its full tracklist and play full Tamil songs via JioSaavnPy &amp; GaanaPy
+                Tap any playlist to open its full tracklist and listen online or offline
               </p>
             </div>
 

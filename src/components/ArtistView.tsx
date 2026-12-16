@@ -15,6 +15,10 @@ interface ArtistViewProps {
   currentSongId?: string | null;
   isPlaying: boolean;
   likedSongIds: Set<string>;
+  isSongDownloaded: (song: Song) => boolean;
+  downloadingSongIds: Set<string>;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onPlayPlaylist: (playlist: Playlist, shuffle?: boolean) => void;
   onToggleLike: (song: Song) => void;
@@ -29,6 +33,10 @@ export function ArtistView({
   currentSongId,
   isPlaying,
   likedSongIds,
+  isSongDownloaded,
+  downloadingSongIds,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onPlaySong,
   onPlayPlaylist,
   onToggleLike,
@@ -63,23 +71,23 @@ export function ArtistView({
   return (
     <div className="space-y-8 pb-10">
       {/* Verified Composer Hero Banner */}
-      <header className="relative rounded-2xl overflow-hidden border border-white/10 bg-gradient-to-br from-emerald-950/80 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-end gap-6">
+      <header className="relative rounded-2xl overflow-hidden border border-white/10 bg-gradient-to-br from-emerald-950/80 via-zinc-900 to-zinc-950 p-5 sm:p-8 flex flex-col items-center text-center sm:text-left sm:flex-row sm:items-end gap-5 sm:gap-6">
         <CoverArt
           src={profile.tracks[0]?.imageUrl}
           alt={profile.name}
           accentColor="#1DB954"
-          className="w-36 h-36 sm:w-44 sm:h-44 rounded-full shadow-2xl border-2 border-white/15"
+          className="w-32 h-32 sm:w-44 sm:h-44 rounded-full shadow-2xl border-2 border-white/15 shrink-0"
         />
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-sky-400">
+          <div className="inline-flex sm:flex items-center gap-1.5 text-xs font-medium text-sky-400">
             <BadgeCheck className="w-4 h-4 fill-sky-500 text-black" />
             <span>Verified Tamil Music Director</span>
           </div>
-          <h1 className="mt-2 font-display text-3xl sm:text-5xl font-bold text-white tracking-tight text-balance">
+          <h1 className="mt-2 font-display text-2xl sm:text-5xl font-bold text-white tracking-tight text-balance">
             {profile.name}
           </h1>
-          <p className="mt-2 text-xs text-zinc-400 font-mono-tabular">
-            Tamil Only · {profile.tracks.length} playable tracks · {profile.albums.length} soundtracks
+          <p className="mt-1.5 sm:mt-2 text-xs text-zinc-400 font-mono-tabular">
+            {profile.tracks.length} tracks · {profile.albums.length} soundtracks
           </p>
         </div>
       </header>
@@ -123,6 +131,10 @@ export function ArtistView({
           currentSongId={currentSongId}
           isPlaying={isPlaying}
           likedSongIds={likedSongIds}
+          isSongDownloaded={isSongDownloaded}
+          downloadingSongIds={downloadingSongIds}
+          onDownloadSong={onDownloadSong}
+          onDeleteOfflineSong={onDeleteOfflineSong}
           onPlaySong={onPlaySong}
           onToggleLike={onToggleLike}
           onRequestAddToPlaylist={onRequestAddToPlaylist}

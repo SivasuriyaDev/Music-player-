@@ -1,11 +1,11 @@
 import {
-  HardDriveUpload,
+  ArrowDownCircle,
+  CheckCircle2,
   Heart,
   Loader2,
   Minimize2,
   Pause,
   Play,
-  PlugZap,
   Repeat,
   Repeat1,
   Shuffle,
@@ -26,6 +26,8 @@ interface FullScreenPlayerProps {
   isShuffle: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
+  isDownloaded: boolean;
+  isDownloading: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -37,12 +39,12 @@ interface FullScreenPlayerProps {
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleLike: (song: Song) => void;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onSeek: (seconds: number) => void;
   onChangeVolume: (volume: number) => void;
   onToggleMute: () => void;
   onSelectArtist: (artistName: string) => void;
-  onAttachLocalFile: (song?: Song) => void;
-  onScrapeSong?: (song: Song) => void;
 }
 
 const BAR_HEIGHTS = [35, 70, 52, 88, 45, 95, 62, 78, 40, 84, 58, 92, 48, 76, 65, 90, 42, 74, 55, 82];
@@ -55,6 +57,8 @@ export function FullScreenPlayer({
   isShuffle,
   repeatMode,
   isLiked,
+  isDownloaded,
+  isDownloading,
   currentTime,
   duration,
   volume,
@@ -66,16 +70,16 @@ export function FullScreenPlayer({
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onSeek,
   onChangeVolume,
   onToggleMute,
   onSelectArtist,
-  onAttachLocalFile,
-  onScrapeSong,
 }: FullScreenPlayerProps) {
   if (!open || !song) return null;
 
-  const hasAudio = Boolean(song.streamUrl);
+  const hasAudio = Boolean(song.streamUrl) || isDownloaded;
   const effectiveDuration = duration > 0 ? duration : song.durationSec || 0;
   const progressPct = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
@@ -106,7 +110,7 @@ export function FullScreenPlayer({
       <div className="relative z-10 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium text-[#1DB954]">
-            {hasAudio ? 'Playing Full Track' : isResolving ? 'Loading Full Song...' : 'Tamil Catalog Track'}
+            {isDownloaded ? 'Playing Offline' : hasAudio ? 'Playing Now' : isResolving ? 'Loading Track...' : 'Tamil Track'}
           </p>
           <p className="text-sm font-semibold text-white mt-0.5 truncate">{song.album}</p>
         </div>
@@ -145,8 +149,7 @@ export function FullScreenPlayer({
           {song.artist}
         </button>
         <p className="mt-1 text-xs text-zinc-400 font-mono-tabular">
-          {song.bitrateLabel ? `${song.sourceLabel} · ${song.bitrateLabel}` : song.sourceLabel} ·{' '}
-          {song.year || 'Tamil'} · {song.mood}
+          {song.album} {song.year ? `· ${song.year}` : ''} {isDownloaded ? '· Offline Ready' : ''}
         </p>
 
         {/* Frequency Visualizer Bars */}
@@ -189,32 +192,9 @@ export function FullScreenPlayer({
             {formatDuration(effectiveDuration)}
           </span>
         </div>
-
-        {!hasAudio ? (
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-            {onScrapeSong ? (
-              <button
-                type="button"
-                onClick={() => onScrapeSong(song)}
-                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors"
-              >
-                <PlugZap className="w-4 h-4" />
-                <span>Search Multi-Source Scrapers</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => onAttachLocalFile(song)}
-              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
-            >
-              <HardDriveUpload className="w-4 h-4" />
-              <span>Attach Local 320kbps MP3</span>
-            </button>
-          </div>
-        ) : null}
       </div>
 
-      {/* Bottom Transport Controls + Volume */}
+      {/* Bottom Transport Controls + Volume + Offline & Like */}
       <div className="relative z-10 flex flex-col sm:flex-row items-center justify-between gap-4 pb-1 max-w-3xl w-full mx-auto">
         <div className="hidden sm:flex items-center gap-2 w-32">
           <button
@@ -269,7 +249,7 @@ export function FullScreenPlayer({
           <button
             type="button"
             onClick={onTogglePlay}
-            aria-label={isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
+            aria-label={isResolving ? 'Loading song' : isPlaying ? 'Pause' : 'Play'}
             className="w-14 h-14 rounded-full bg-white hover:scale-105 text-black flex items-center justify-center shadow-xl transition-transform"
           >
             {isResolving ? (
@@ -313,7 +293,24 @@ export function FullScreenPlayer({
           </button>
         </div>
 
-        <div className="flex items-center justify-end sm:w-32">
+        <div className="flex items-center justify-end gap-1 sm:w-32">
+          <button
+            type="button"
+            disabled={isDownloading}
+            onClick={() => (isDownloaded ? onDeleteOfflineSong(song) : onDownloadSong(song))}
+            aria-label={isDownloaded ? 'Delete offline download' : 'Download track offline'}
+            className={`w-11 h-11 rounded-full flex items-center justify-center ${
+              isDownloaded ? 'text-[#1DB954]' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            {isDownloading ? (
+              <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
+            ) : isDownloaded ? (
+              <CheckCircle2 className="w-5 h-5" />
+            ) : (
+              <ArrowDownCircle className="w-5 h-5" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => onToggleLike(song)}

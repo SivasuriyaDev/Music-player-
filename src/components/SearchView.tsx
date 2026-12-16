@@ -13,6 +13,10 @@ interface SearchViewProps {
   currentSongId?: string | null;
   isPlaying: boolean;
   likedSongIds: Set<string>;
+  isSongDownloaded: (song: Song) => boolean;
+  downloadingSongIds: Set<string>;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onSearch: (query: string) => void;
   onSelectArtist: (artistName: string) => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
@@ -63,6 +67,10 @@ export function SearchView({
   currentSongId,
   isPlaying,
   likedSongIds,
+  isSongDownloaded,
+  downloadingSongIds,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onSearch,
   onSelectArtist,
   onPlaySong,
@@ -94,7 +102,7 @@ export function SearchView({
       <div className="hidden lg:block">
         <h1 className="font-display text-3xl font-bold text-white">Search Tamil Songs</h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Search across Tamil movies, albums, and Kollywood music directors. Matched local 320 kbps files play automatically.
+          Search across Tamil movies, albums, and Kollywood music directors.
         </p>
       </div>
 
@@ -313,6 +321,10 @@ export function SearchView({
             currentSongId={currentSongId}
             isPlaying={isPlaying}
             likedSongIds={likedSongIds}
+            isSongDownloaded={isSongDownloaded}
+            downloadingSongIds={downloadingSongIds}
+            onDownloadSong={onDownloadSong}
+            onDeleteOfflineSong={onDeleteOfflineSong}
             onPlaySong={onPlaySong}
             onToggleLike={onToggleLike}
             onRequestAddToPlaylist={onRequestAddToPlaylist}

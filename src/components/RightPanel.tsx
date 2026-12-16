@@ -1,4 +1,4 @@
-import { HardDriveUpload, Heart, ListMusic, Play, PlugZap, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowDownCircle, CheckCircle2, Heart, ListMusic, Loader2, Play, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
@@ -9,32 +9,33 @@ interface RightPanelProps {
   currentSong: Song | null;
   isPlaying: boolean;
   isResolving?: boolean;
+  isDownloaded: boolean;
+  isDownloading: boolean;
   queue: Song[];
   recentlyPlayed: Song[];
   likedSongIds: Set<string>;
   onClose: () => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onToggleLike: (song: Song) => void;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onSelectArtist: (artistName: string) => void;
-  onAttachLocalFile: (song?: Song) => void;
-  onScrapeSong?: (song: Song) => void;
-  onOpenScraperStudio?: () => void;
 }
 
 export function RightPanel({
   open,
   currentSong,
-  isResolving = false,
+  isDownloaded,
+  isDownloading,
   queue,
   recentlyPlayed,
   likedSongIds,
   onClose,
   onPlaySong,
   onToggleLike,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onSelectArtist,
-  onAttachLocalFile,
-  onScrapeSong,
-  onOpenScraperStudio,
 }: RightPanelProps) {
   const [tab, setTab] = useState<'now' | 'queue' | 'recent'>('now');
 
@@ -45,7 +46,6 @@ export function RightPanel({
   const nextSong = upNext[0] ?? null;
   const primaryComposer =
     currentSong?.composer.split(',')[0]?.trim() || currentSong?.artist.split(',')[0]?.trim() || '';
-  const hasAudio = Boolean(currentSong?.streamUrl);
 
   return (
     <aside
@@ -123,7 +123,7 @@ export function RightPanel({
                 className="w-full aspect-square rounded-lg shadow-xl"
               />
 
-              <div className="flex items-center justify-between gap-3 pt-1">
+              <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="min-w-0 flex-1">
                   <p className="font-display text-xl font-bold text-white truncate">
                     {currentSong.title}
@@ -136,6 +136,26 @@ export function RightPanel({
                     {currentSong.artist}
                   </button>
                 </div>
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() =>
+                    isDownloaded ? onDeleteOfflineSong(currentSong) : onDownloadSong(currentSong)
+                  }
+                  aria-label={isDownloaded ? 'Delete offline download' : 'Download track offline'}
+                  title={isDownloaded ? 'Downloaded offline (click to delete)' : 'Download offline'}
+                  className={`p-1.5 rounded-full shrink-0 transition-colors ${
+                    isDownloaded ? 'text-[#1DB954]' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {isDownloading ? (
+                    <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
+                  ) : isDownloaded ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : (
+                    <ArrowDownCircle className="w-5 h-5" />
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => onToggleLike(currentSong)}
@@ -152,75 +172,25 @@ export function RightPanel({
                 </button>
               </div>
 
-              {!hasAudio ? (
-                <div className="rounded-lg bg-[#242424] border border-white/[0.06] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#1DB954]">
-                      {isResolving ? 'Loading Full Track...' : 'Full Track Player'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-300 leading-relaxed">
-                    {isResolving
-                      ? `Fetching JioSaavnPy & GaanaPy 320 kbps Tamil audio for "${currentSong.title}"...`
-                      : 'Tap Play Full Song to stream via JioSaavnPy & GaanaPy 320 kbps, or attach your local 320 kbps MP3/FLAC file.'}
-                  </p>
-                  {onScrapeSong ? (
-                    <button
-                      type="button"
-                      disabled={isResolving}
-                      onClick={() => onScrapeSong(currentSong)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] disabled:opacity-60 text-black text-xs font-bold transition-colors"
-                    >
-                      <PlugZap className="w-3.5 h-3.5" />
-                      <span>{isResolving ? 'Loading...' : 'Play Full Song'}</span>
-                    </button>
-                  ) : null}
-                  <div className="grid grid-cols-2 gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => onAttachLocalFile(currentSong)}
-                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-[11px] font-semibold transition-colors"
-                    >
-                      <HardDriveUpload className="w-3 h-3" />
-                      <span>Local MP3</span>
-                    </button>
-                    {onOpenScraperStudio ? (
-                      <button
-                        type="button"
-                        onClick={onOpenScraperStudio}
-                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-[11px] font-semibold transition-colors"
-                      >
-                        <SlidersHorizontal className="w-3 h-3" />
-                        <span>Connectors</span>
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-
               {/* Credits Card */}
               <div className="rounded-lg bg-[#242424] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-bold text-white">Credits</p>
-                  <span className="text-xs text-zinc-400 font-mono-tabular truncate">
-                    {currentSong.bitrateLabel
-                      ? `${currentSong.sourceLabel} · ${currentSong.bitrateLabel}`
-                      : currentSong.sourceLabel}
-                  </span>
+                  {isDownloaded ? (
+                    <span className="text-xs font-semibold text-[#1DB954]">Offline Ready</span>
+                  ) : null}
                 </div>
 
                 <div className="space-y-2.5 text-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => primaryComposer && onSelectArtist(primaryComposer)}
-                        className="text-sm font-semibold text-white hover:underline truncate block text-left"
-                      >
-                        {currentSong.composer}
-                      </button>
-                      <p className="text-xs text-zinc-400">Music Director</p>
-                    </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => primaryComposer && onSelectArtist(primaryComposer)}
+                      className="text-sm font-semibold text-white hover:underline truncate block text-left"
+                    >
+                      {currentSong.composer}
+                    </button>
+                    <p className="text-xs text-zinc-400">Music Director</p>
                   </div>
 
                   <div>

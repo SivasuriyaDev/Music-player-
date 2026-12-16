@@ -1,19 +1,19 @@
 import {
+  ArrowDownCircle,
+  CheckCircle2,
   Disc3,
-  HardDriveUpload,
   Heart,
   ListPlus,
   Loader2,
   Maximize2,
   Pause,
   Play,
-  PlugZap,
   Repeat,
   Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -29,6 +29,8 @@ interface MusicPlayerViewProps {
   isShuffle: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
+  isDownloaded: boolean;
+  isDownloading: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -37,12 +39,15 @@ interface MusicPlayerViewProps {
   queue: Song[];
   recentlyPlayed: Song[];
   likedSongIds: Set<string>;
+  isSongDownloaded: (song: Song) => boolean;
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleLike: (song: Song) => void;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onSeek: (seconds: number) => void;
   onChangeVolume: (volume: number) => void;
   onToggleMute: () => void;
@@ -51,9 +56,6 @@ interface MusicPlayerViewProps {
   onPlaySong: (song: Song, queue: Song[]) => void;
   onOpenFullScreen: () => void;
   onBrowseHome: () => void;
-  onAttachLocalFile: (song?: Song) => void;
-  onScrapeSong?: (song: Song) => void;
-  onOpenScraperStudio?: () => void;
 }
 
 export function MusicPlayerView({
@@ -63,6 +65,8 @@ export function MusicPlayerView({
   isShuffle,
   repeatMode,
   isLiked,
+  isDownloaded,
+  isDownloading,
   currentTime,
   duration,
   volume,
@@ -71,12 +75,15 @@ export function MusicPlayerView({
   queue,
   recentlyPlayed,
   likedSongIds,
+  isSongDownloaded,
   onTogglePlay,
   onNext,
   onPrev,
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onSeek,
   onChangeVolume,
   onToggleMute,
@@ -85,9 +92,6 @@ export function MusicPlayerView({
   onPlaySong,
   onOpenFullScreen,
   onBrowseHome,
-  onAttachLocalFile,
-  onScrapeSong,
-  onOpenScraperStudio,
 }: MusicPlayerViewProps) {
   const [queueTab, setQueueTab] = useState<'queue' | 'recent'>('queue');
 
@@ -97,34 +101,24 @@ export function MusicPlayerView({
         <div className="w-20 h-20 rounded-full bg-[#242424] flex items-center justify-center mb-5">
           <Disc3 className="w-10 h-10 text-[#1DB954]" />
         </div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-          Now Playing
-        </h1>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Now Playing</h1>
         <p className="mt-2 text-sm text-zinc-400 max-w-md">
-          Select any Tamil song, Spotify playlist, or local 320 kbps audio file to open the Now Playing stage and live queue.
+          Select any Tamil song or playlist to start playing and manage your Up Next queue.
         </p>
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-6">
           <button
             type="button"
             onClick={onBrowseHome}
-            className="min-h-[44px] px-6 py-2.5 rounded-full bg-white hover:scale-105 text-black text-sm font-bold transition-transform"
+            className="min-h-[44px] px-6 py-2.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-sm font-bold transition-colors"
           >
-            Browse Home
-          </button>
-          <button
-            type="button"
-            onClick={() => onAttachLocalFile()}
-            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-sm font-bold transition-colors"
-          >
-            <HardDriveUpload className="w-4 h-4" />
-            <span>Load Local 320kbps MP3</span>
+            Browse Tamil Music
           </button>
         </div>
       </div>
     );
   }
 
-  const hasAudio = Boolean(currentSong.streamUrl);
+  const hasAudio = Boolean(currentSong.streamUrl) || isDownloaded;
   const effectiveDuration = duration > 0 ? duration : currentSong.durationSec || 0;
   const progressPct = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
@@ -146,7 +140,7 @@ export function MusicPlayerView({
   return (
     <div className="pb-6 sm:pb-10 space-y-5 sm:space-y-6">
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-start">
-        {/* Android & Desktop Spotify Now Playing Stage */}
+        {/* Mobile & Desktop Spotify Now Playing Stage */}
         <section
           aria-label="Music player stage"
           className="xl:col-span-7 relative overflow-hidden rounded-2xl bg-[#181818] px-4 py-5 sm:p-8"
@@ -171,7 +165,13 @@ export function MusicPlayerView({
             <div className="w-full flex items-center justify-between gap-3 mb-5">
               <div className="text-left min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  {hasAudio ? 'Playing Full Track' : isResolving ? 'Loading Full Song...' : 'Ready To Play'}
+                  {isDownloaded
+                    ? 'Playing Offline'
+                    : hasAudio
+                      ? 'Playing Now'
+                      : isResolving
+                        ? 'Loading Track...'
+                        : 'Ready To Play'}
                 </p>
                 <p className="text-sm font-bold text-white truncate">{currentSong.album}</p>
               </div>
@@ -193,8 +193,8 @@ export function MusicPlayerView({
               className="w-64 h-64 sm:w-72 sm:h-72 rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.75)]"
             />
 
-            {/* Song Metadata + Like & Add */}
-            <div className="mt-6 w-full flex items-center justify-between gap-3 text-left">
+            {/* Song Metadata + Like, Offline Download & Add */}
+            <div className="mt-6 w-full flex items-center justify-between gap-2 text-left">
               <div className="min-w-0 flex-1">
                 <h1 className="font-display text-xl sm:text-3xl font-bold text-white tracking-tight truncate">
                   {currentSong.title}
@@ -217,21 +217,43 @@ export function MusicPlayerView({
               <div className="flex items-center shrink-0">
                 <button
                   type="button"
+                  disabled={isDownloading}
+                  onClick={() =>
+                    isDownloaded ? onDeleteOfflineSong(currentSong) : onDownloadSong(currentSong)
+                  }
+                  aria-label={isDownloaded ? `Remove offline download for ${currentSong.title}` : `Download ${currentSong.title}`}
+                  title={isDownloaded ? 'Downloaded offline · Tap to remove' : 'Download offline'}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                    isDownloaded ? 'text-[#1DB954]' : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {isDownloading ? (
+                    <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
+                  ) : isDownloaded ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : (
+                    <ArrowDownCircle className="w-5 h-5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => onToggleLike(currentSong)}
                   aria-label={isLiked ? `Unlike ${currentSong.title}` : `Like ${currentSong.title}`}
                   aria-pressed={isLiked}
-                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
                     isLiked ? 'text-[#1DB954]' : 'text-zinc-300 hover:text-white'
                   }`}
                 >
                   <Heart className={`w-5 h-5 ${isLiked ? 'fill-[#1DB954]' : ''}`} />
                 </button>
+
                 <button
                   type="button"
                   onClick={() => onRequestAddToPlaylist(currentSong)}
                   aria-label={`Add ${currentSong.title} to playlist`}
                   title="Add to playlist"
-                  className="w-11 h-11 rounded-full text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
+                  className="w-10 h-10 rounded-full text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
                 >
                   <ListPlus className="w-5 h-5" />
                 </button>
@@ -263,7 +285,7 @@ export function MusicPlayerView({
               </div>
             </div>
 
-            {/* Transport Controls (Touch-Friendly >= 44px) */}
+            {/* Transport Controls */}
             <div className="mt-3 w-full flex items-center justify-between max-w-xs">
               <button
                 type="button"
@@ -295,7 +317,7 @@ export function MusicPlayerView({
               <button
                 type="button"
                 onClick={onTogglePlay}
-                aria-label={isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
+                aria-label={isResolving ? 'Loading song' : isPlaying ? 'Pause' : 'Play'}
                 className="w-16 h-16 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center shadow-xl transition-transform"
               >
                 {isResolving ? (
@@ -339,91 +361,61 @@ export function MusicPlayerView({
               </button>
             </div>
 
-            {/* Multi-Source Scraper & Local Audio Bar */}
-            {!hasAudio ? (
-              <div className="mt-5 w-full rounded-xl bg-white/[0.06] border border-white/[0.08] p-3.5 space-y-2.5 text-left">
-                <p className="text-xs text-zinc-300 leading-relaxed">
-                  Fetch JioSaavnPy &amp; GaanaPy 320 kbps audio or search enabled Scraper Studio connectors, or attach your local 320 kbps MP3/FLAC file.
-                </p>
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  {onScrapeSong ? (
-                    <button
-                      type="button"
-                      onClick={() => onScrapeSong(currentSong)}
-                      className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors"
-                    >
-                      <PlugZap className="w-4 h-4 shrink-0" />
-                      <span>Search Multi-Source</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => onAttachLocalFile(currentSong)}
-                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors"
-                  >
-                    <HardDriveUpload className="w-3.5 h-3.5" />
-                    <span>Load Local MP3</span>
-                  </button>
-                  {onOpenScraperStudio ? (
-                    <button
-                      type="button"
-                      onClick={onOpenScraperStudio}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors"
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>Scraper Studio</span>
-                    </button>
-                  ) : null}
-                </div>
+            {/* Bottom Volume & Offline Status Strip */}
+            <div className="mt-6 pt-4 w-full flex items-center justify-between gap-4 border-t border-white/[0.06]">
+              <div className="hidden sm:flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                  className="p-1.5 text-zinc-400 hover:text-white"
+                >
+                  {muted || volume === 0 ? (
+                    <VolumeX className="w-4 h-4" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  aria-label="Player page volume"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => onChangeVolume(Number(e.target.value))}
+                  className="player-slider w-28 h-1 rounded-full"
+                  style={{
+                    background: `linear-gradient(to right, #ffffff ${(muted ? 0 : volume) * 100}%, rgba(255,255,255,0.25) ${(muted ? 0 : volume) * 100}%)`,
+                  }}
+                />
               </div>
-            ) : (
-              <div className="mt-6 pt-4 w-full flex items-center justify-between gap-4 border-t border-white/[0.06]">
-                <div className="hidden sm:flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onToggleMute}
-                    aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                    className="p-1.5 text-zinc-400 hover:text-white"
-                  >
-                    {muted || volume === 0 ? (
-                      <VolumeX className="w-4 h-4" />
-                    ) : (
-                      <Volume2 className="w-4 h-4" />
-                    )}
-                  </button>
-                  <input
-                    type="range"
-                    aria-label="Player page volume"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => onChangeVolume(Number(e.target.value))}
-                    className="player-slider w-28 h-1 rounded-full"
-                    style={{
-                      background: `linear-gradient(to right, #ffffff ${(muted ? 0 : volume) * 100}%, rgba(255,255,255,0.25) ${(muted ? 0 : volume) * 100}%)`,
-                    }}
-                  />
-                </div>
 
-                <span className="text-xs text-[#1DB954] font-semibold font-mono-tabular">
-                  {currentSong.bitrateLabel
-                    ? `${currentSong.sourceLabel} · ${currentSong.bitrateLabel}`
-                    : currentSong.sourceLabel}
-                </span>
-
-                {onOpenScraperStudio ? (
-                  <button
-                    type="button"
-                    onClick={onOpenScraperStudio}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-300 hover:text-white"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Scraper Studio</span>
-                  </button>
-                ) : null}
-              </div>
-            )}
+              {isDownloaded ? (
+                <button
+                  type="button"
+                  onClick={() => onDeleteOfflineSong(currentSong)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1DB954] hover:text-red-300 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Saved Offline · Delete</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => onDownloadSong(currentSong)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300 hover:text-[#1DB954] transition-colors disabled:opacity-50"
+                >
+                  {isDownloading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1DB954]" />
+                  ) : (
+                    <ArrowDownCircle className="w-3.5 h-3.5 text-[#1DB954]" />
+                  )}
+                  <span>{isDownloading ? 'Saving Offline...' : 'Save for Offline'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </section>
 
@@ -464,6 +456,7 @@ export function MusicPlayerView({
               displayList.map((song, idx) => {
                 const isActive = song.id === currentSong.id;
                 const songLiked = likedSongIds.has(song.id);
+                const songDl = isSongDownloaded(song);
                 return (
                   <div
                     key={`${song.id}-${idx}`}
@@ -489,9 +482,11 @@ export function MusicPlayerView({
                         >
                           {song.title}
                         </p>
-                        <p className="text-xs text-zinc-400 truncate mt-0.5">
-                          {song.artist}
-                          {song.bitrateLabel ? ` · ${song.bitrateLabel}` : ''}
+                        <p className="text-xs text-zinc-400 truncate mt-0.5 flex items-center gap-1">
+                          {songDl ? (
+                            <ArrowDownCircle className="w-3 h-3 text-[#1DB954] shrink-0" />
+                          ) : null}
+                          <span className="truncate">{song.artist}</span>
                         </p>
                       </div>
                     </button>
@@ -500,7 +495,7 @@ export function MusicPlayerView({
                       type="button"
                       onClick={() => onToggleLike(song)}
                       aria-label={songLiked ? `Unlike ${song.title}` : `Like ${song.title}`}
-                      className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                         songLiked
                           ? 'text-[#1DB954]'
                           : 'text-zinc-400 sm:opacity-0 sm:group-hover:opacity-100 hover:text-white'

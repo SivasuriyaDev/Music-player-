@@ -1,19 +1,18 @@
 import {
+  ArrowDownCircle,
   Disc3,
-  HardDrive,
   Heart,
   Home,
   Library,
-  Link2,
   ListMusic,
   Music2,
   Plus,
   Search,
-  ShieldCheck,
   Sparkles,
   X,
 } from 'lucide-react';
 import type { ActiveView, Playlist } from '../types/music';
+import { formatOfflineBytes } from '../utils/offlineStore';
 import { CoverArt } from './CoverArt';
 
 interface SidebarProps {
@@ -22,11 +21,14 @@ interface SidebarProps {
   autoPlaylists: Playlist[];
   customPlaylists: Playlist[];
   likedCount: number;
+  downloadedTracksCount: number;
+  downloadedBytes: number;
+  downloadedPlaylistIds: Set<string>;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onNavigate: (view: ActiveView, playlistId?: string) => void;
+  onOpenDownloads: () => void;
   onOpenAutoBuilder: () => void;
-  onOpenAddMp3: () => void;
 }
 
 export function Sidebar({
@@ -35,19 +37,20 @@ export function Sidebar({
   autoPlaylists,
   customPlaylists,
   likedCount,
+  downloadedTracksCount,
+  downloadedBytes,
+  downloadedPlaylistIds,
   mobileOpen,
   onCloseMobile,
   onNavigate,
+  onOpenDownloads,
   onOpenAutoBuilder,
-  onOpenAddMp3,
 }: SidebarProps) {
   const navItems: Array<{ id: ActiveView; label: string; icon: typeof Home }> = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'search', label: 'Search', icon: Search },
     { id: 'spotify', label: 'Spotify Tamil', icon: ListMusic },
     { id: 'player', label: 'Now Playing', icon: Music2 },
-    { id: 'local', label: 'Local Audio', icon: HardDrive },
-    { id: 'scrapers', label: 'Scraper Studio', icon: ShieldCheck },
   ];
 
   const renderContent = () => (
@@ -123,32 +126,18 @@ export function Sidebar({
             <span>Your Library</span>
           </button>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                onOpenAddMp3();
-                onCloseMobile();
-              }}
-              aria-label="Add own audio URL"
-              title="Add Own Audio URL"
-              className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-[#1F1F1F] transition-colors"
-            >
-              <Link2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenAutoBuilder();
-                onCloseMobile();
-              }}
-              aria-label="Create new Tamil playlist"
-              title="Create Auto-Playlist"
-              className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-[#1F1F1F] transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onOpenAutoBuilder();
+              onCloseMobile();
+            }}
+            aria-label="Create new Tamil playlist"
+            title="Create Auto-Playlist"
+            className="p-1.5 rounded-full text-[#B3B3B3] hover:text-white hover:bg-[#1F1F1F] transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Compact Quick Action Chips */}
@@ -167,12 +156,13 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => {
-              onNavigate('spotify');
+              onOpenDownloads();
               onCloseMobile();
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#232323] hover:bg-[#2A2A2A] text-white text-xs font-medium transition-colors whitespace-nowrap"
           >
-            <span>All Playlists</span>
+            <ArrowDownCircle className="w-3 h-3 text-[#1DB954]" />
+            <span>Downloads{downloadedTracksCount > 0 ? ` (${downloadedTracksCount})` : ''}</span>
           </button>
         </div>
 
@@ -202,9 +192,32 @@ export function Sidebar({
             </div>
           </button>
 
+          {/* Offline Downloads Shortcut */}
+          <button
+            type="button"
+            onClick={() => {
+              onOpenDownloads();
+              onCloseMobile();
+            }}
+            className="w-full flex items-center gap-3 p-2 rounded-md text-left transition-colors hover:bg-white/[0.06]"
+          >
+            <div className="w-11 h-11 rounded bg-gradient-to-br from-[#1DB954] to-[#0E5E2A] flex items-center justify-center shrink-0">
+              <ArrowDownCircle className="w-5 h-5 text-black" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-white truncate">Offline Downloads</p>
+              <p className="text-xs text-[#B3B3B3] truncate mt-0.5">
+                {downloadedTracksCount > 0
+                  ? `${downloadedTracksCount} ${downloadedTracksCount === 1 ? 'song' : 'songs'} · ${formatOfflineBytes(downloadedBytes)}`
+                  : 'Download songs & playlists'}
+              </p>
+            </div>
+          </button>
+
           {/* User & Imported Spotify Playlists */}
           {customPlaylists.map((pl) => {
             const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
+            const isDownloaded = downloadedPlaylistIds.has(pl.id);
             return (
               <button
                 key={pl.id}
@@ -227,8 +240,11 @@ export function Sidebar({
                   <p className={`text-sm font-medium truncate ${isSelected ? 'text-[#1DB954]' : 'text-white'}`}>
                     {pl.name}
                   </p>
-                  <p className="text-xs text-[#B3B3B3] truncate mt-0.5">
-                    Playlist · {pl.songs.length} songs
+                  <p className="text-xs text-[#B3B3B3] truncate mt-0.5 flex items-center gap-1">
+                    {isDownloaded ? (
+                      <ArrowDownCircle className="w-3 h-3 text-[#1DB954] shrink-0" aria-hidden="true" />
+                    ) : null}
+                    <span className="truncate">Playlist · {pl.songs.length} songs</span>
                   </p>
                 </div>
               </button>
@@ -238,6 +254,7 @@ export function Sidebar({
           {/* Auto Tamil Mixes */}
           {autoPlaylists.map((pl) => {
             const isSelected = activeView === 'playlist' && selectedPlaylistId === pl.id;
+            const isDownloaded = downloadedPlaylistIds.has(pl.id);
             return (
               <button
                 key={pl.id}
@@ -260,8 +277,11 @@ export function Sidebar({
                   <p className={`text-sm font-medium truncate ${isSelected ? 'text-[#1DB954]' : 'text-white'}`}>
                     {pl.name}
                   </p>
-                  <p className="text-xs text-[#B3B3B3] truncate mt-0.5">
-                    Mix · {pl.songs.length} songs
+                  <p className="text-xs text-[#B3B3B3] truncate mt-0.5 flex items-center gap-1">
+                    {isDownloaded ? (
+                      <ArrowDownCircle className="w-3 h-3 text-[#1DB954] shrink-0" aria-hidden="true" />
+                    ) : null}
+                    <span className="truncate">Mix · {pl.songs.length} songs</span>
                   </p>
                 </div>
               </button>

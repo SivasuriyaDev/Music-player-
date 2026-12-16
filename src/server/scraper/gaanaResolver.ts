@@ -449,46 +449,24 @@ async function searchGaanaCatalog(
   }
 }
 
+function slugifyGaanaSegment(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/['’"]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 async function fetchGaanaDetailAndVerifyHls(
   seokey: string,
   fetcher: GaanaFetcher,
-  skipHlsVerify = false
+  skipHlsVerify = false,
+  preferSsrFirst = false
 ): Promise<{ detail: GaanaTrackDetail; masterUrl: string; audioFormat: string } | null> {
   let detail: GaanaTrackDetail | null = null;
 
-  // 1. Try GaanaPy songDetail API endpoint first
-  try {
-    const apiRes = await fetcher(
-      `https://gaana.com/apiv2?type=songDetail&seokey=${encodeURIComponent(seokey)}`,
-      {
-        method: 'POST',
-        body: '',
-        headers: {
-          'User-Agent': GAANA_UA,
-          Accept: 'application/json',
-          Origin: 'https://gaana.com',
-          Referer: `https://gaana.com/song/${encodeURIComponent(seokey)}`,
-          Cookie: '__ul=Tamil;',
-        },
-        signal: AbortSignal.timeout(5000),
-      }
-    );
-    if (apiRes.ok) {
-      const rawText = await apiRes.text();
-      if (rawText.trim().startsWith('{')) {
-        const json = JSON.parse(rawText) as { tracks?: Array<Record<string, unknown>> };
-        const firstTrack = json.tracks?.[0];
-        if (firstTrack) {
-          detail = parseRawGaanaTrackRecord(firstTrack, seokey);
-        }
-      }
-    }
-  } catch {
-    // Fall back to SSR song page extraction below
-  }
-
-  // 2. Fallback to Gaana SSR song page JSON when apiv2?type=songDetail returns 403
-  if (!detail) {
+  const trySsrPage = async (): Promise<GaanaTrackDetail | null> => {
     try {
       const pageRes = await fetcher(
         `https://gaana.com/song/${encodeURIComponent(seokey)}`,
@@ -504,9 +482,54 @@ async function fetchGaanaDetailAndVerifyHls(
       );
       if (!pageRes.ok) return null;
       const html = await pageRes.text();
-      detail = extractGaanaTrackFromHtml(html, seokey);
+      return extractGaanaTrackFromHtml(html, seokey);
     } catch {
       return null;
+    }
+  };
+
+  const trySongDetailApi = async (): Promise<GaanaTrackDetail | null> => {
+    try {
+      const apiRes = await fetcher(
+        `https://gaana.com/apiv2?type=songDetail&seokey=${encodeURIComponent(seokey)}`,
+        {
+          method: 'POST',
+          body: '',
+          headers: {
+            'User-Agent': GAANA_UA,
+            Accept: 'application/json',
+            Origin: 'https://gaana.com',
+            Referer: `https://gaana.com/song/${encodeURIComponent(seokey)}`,
+            Cookie: '__ul=Tamil;',
+          },
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      if (apiRes.ok) {
+        const rawText = await apiRes.text();
+        if (rawText.trim().startsWith('{')) {
+          const json = JSON.parse(rawText) as { tracks?: Array<Record<string, unknown>> };
+          const firstTrack = json.tracks?.[0];
+          if (firstTrack) {
+            return parseRawGaanaTrackRecord(firstTrack, seokey);
+          }
+        }
+      }
+    } catch {
+      // Fall back to SSR song page extraction
+    }
+    return null;
+  };
+
+  if (preferSsrFirst) {
+    detail = await trySsrPage();
+    if (!detail) {
+      detail = await trySongDetailApi();
+    }
+  } else {
+    detail = await trySongDetailApi();
+    if (!detail) {
+      detail = await trySsrPage();
     }
   }
 
@@ -660,7 +683,8 @@ export async function searchGaanaFullTrack(
       const verified = await fetchGaanaDetailAndVerifyHls(
         entry.cand.seokey,
         fetcher,
-        Boolean(options.skipHlsVerify)
+        Boolean(options.skipHlsVerify),
+        useCache
       );
       if (verified) {
         const result: GaanaTrackResolution = {
@@ -671,6 +695,69 @@ export async function searchGaanaFullTrack(
           album: verified.detail.album || null,
           durationSec: verified.detail.durationSec,
           artwork: verified.detail.artwork || entry.cand.artwork || null,
+          masterUrl: verified.masterUrl,
+          proxyStreamUrl: buildGaanaHlsProxyUrl(verified.masterUrl),
+          audioFormat: verified.audioFormat,
+          sourceLabel: 'GaanaPy · Full Audio',
+        };
+        if (useCache) {
+          GAANA_CACHE.set(cacheKey, {
+            result,
+            expiresAt: Date.now() + GAANA_POSITIVE_TTL_MS,
+          });
+        }
+        return result;
+      }
+    }
+
+    // Fallback: Direct Gaana SSR song slug probe (resolves Tamil tracks missed by Gaana's noisy apiv2 search)
+    const titleSlug = slugifyGaanaSegment(cleanTitle);
+    const albumSlug =
+      params.album && !isGenericPlaylistAlbum(params.album)
+        ? slugifyGaanaSegment(cleanGaanaTitle(params.album))
+        : '';
+    const slugCandidates = Array.from(
+      new Set(
+        [
+          albumSlug && titleSlug ? `${titleSlug}-from-${albumSlug}` : '',
+          titleSlug || '',
+          albumSlug && titleSlug ? `${titleSlug}-${albumSlug}` : '',
+          titleSlug ? `${titleSlug}-tamil` : '',
+        ].filter(Boolean)
+      )
+    );
+
+    if (slugCandidates.length > 0) {
+      const probeResults = await Promise.allSettled(
+        slugCandidates.map((slug) =>
+          fetchGaanaDetailAndVerifyHls(slug, fetcher, Boolean(options.skipHlsVerify), true)
+        )
+      );
+      for (const outcome of probeResults) {
+        if (outcome.status !== 'fulfilled' || !outcome.value) continue;
+        const verified = outcome.value;
+        const candScore = scoreGaanaSearchCandidate(
+          {
+            seokey: verified.detail.seokey,
+            title: verified.detail.title,
+            artists: verified.detail.artists,
+            language: verified.detail.language || 'Tamil',
+            artwork: verified.detail.artwork,
+          },
+          cleanTitle,
+          artistHint,
+          params.album
+        );
+        if (candScore < 70) continue;
+
+        const result: GaanaTrackResolution = {
+          found: true,
+          seokey: verified.detail.seokey,
+          title: verified.detail.title,
+          artists: verified.detail.artists || artistHint || null,
+          album: verified.detail.album || null,
+          durationSec: verified.detail.durationSec,
+          artwork: verified.detail.artwork || null,
           masterUrl: verified.masterUrl,
           proxyStreamUrl: buildGaanaHlsProxyUrl(verified.masterUrl),
           audioFormat: verified.audioFormat,

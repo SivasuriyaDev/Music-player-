@@ -1,13 +1,13 @@
 import {
+  ArrowDownCircle,
+  CheckCircle2,
   Disc3,
-  HardDriveUpload,
   Heart,
   Loader2,
   Maximize2,
   PanelRight,
   Pause,
   Play,
-  PlugZap,
   Repeat,
   Repeat1,
   Shuffle,
@@ -27,6 +27,8 @@ interface PlayerBarProps {
   isShuffle: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
+  isDownloaded: boolean;
+  isDownloading: boolean;
   rightPanelOpen: boolean;
   playerPageActive: boolean;
   currentTime: number;
@@ -40,6 +42,8 @@ interface PlayerBarProps {
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleLike: (song: Song) => void;
+  onDownloadSong: (song: Song) => void;
+  onDeleteOfflineSong: (song: Song) => void;
   onSeek: (seconds: number) => void;
   onChangeVolume: (volume: number) => void;
   onToggleMute: () => void;
@@ -47,8 +51,6 @@ interface PlayerBarProps {
   onOpenFullScreen: () => void;
   onOpenPlayerPage: () => void;
   onSelectArtist: (artistName: string) => void;
-  onAttachLocalFile: (song?: Song) => void;
-  onScrapeSong?: (song: Song) => void;
 }
 
 export function PlayerBar({
@@ -58,6 +60,8 @@ export function PlayerBar({
   isShuffle,
   repeatMode,
   isLiked,
+  isDownloaded,
+  isDownloading,
   rightPanelOpen,
   playerPageActive,
   currentTime,
@@ -71,6 +75,8 @@ export function PlayerBar({
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
+  onDownloadSong,
+  onDeleteOfflineSong,
   onSeek,
   onChangeVolume,
   onToggleMute,
@@ -78,10 +84,8 @@ export function PlayerBar({
   onOpenFullScreen,
   onOpenPlayerPage,
   onSelectArtist,
-  onAttachLocalFile,
-  onScrapeSong,
 }: PlayerBarProps) {
-  const hasAudio = Boolean(currentSong?.streamUrl);
+  const hasAudio = Boolean(currentSong?.streamUrl) || isDownloaded;
   const effectiveDuration = duration > 0 ? duration : currentSong?.durationSec || 0;
   const progressPct =
     hasAudio && effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
@@ -95,33 +99,31 @@ export function PlayerBar({
 
   return (
     <>
-      {/* Android / Mobile Floating Mini-Player Card (Hidden when already on Now Playing screen) */}
+      {/* Mobile Floating Mini-Player Card */}
       {currentSong && !playerPageActive ? (
-        <div className="lg:hidden shrink-0 px-2 pb-1.5 pt-0.5 bg-gradient-to-t from-black via-black/90 to-transparent z-30">
-          <div className="relative rounded-lg bg-[#232323] border border-white/[0.08] shadow-xl overflow-hidden">
-            <div className="flex items-center gap-2.5 px-2.5 py-1.5">
+        <div className="lg:hidden shrink-0 px-2 pb-1.5 pt-0.5 bg-gradient-to-t from-black via-black/95 to-transparent z-30">
+          <div className="relative rounded-xl bg-[#242426] border border-white/[0.08] shadow-2xl overflow-hidden">
+            <div className="flex items-center gap-2.5 px-2.5 py-2">
               <button
                 type="button"
                 onClick={onOpenPlayerPage}
                 aria-label={`Open Now Playing for ${currentSong.title}`}
-                className="flex items-center gap-2.5 min-w-0 flex-1 text-left py-0.5"
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
               >
                 <CoverArt
                   src={currentSong.imageUrl}
                   alt={currentSong.title}
-                  className="w-10 h-10 rounded shrink-0"
+                  className="w-10 h-10 rounded-md shrink-0"
                 />
                 <div className="min-w-0 flex-1">
-                  <p
-                    className={`text-[13px] font-semibold truncate leading-tight ${
-                      playerPageActive ? 'text-[#1DB954]' : 'text-white'
-                    }`}
-                  >
+                  <p className="text-[13px] font-semibold text-white truncate leading-tight">
                     {currentSong.title}
                   </p>
-                  <p className="text-[11px] text-[#B3B3B3] truncate mt-0.5">
-                    {currentSong.artist}
-                    {currentSong.bitrateLabel ? ` · ${currentSong.bitrateLabel}` : ''}
+                  <p className="text-[11px] text-[#B3B3B3] truncate mt-0.5 flex items-center gap-1">
+                    {isDownloaded ? (
+                      <ArrowDownCircle className="w-3 h-3 text-[#1DB954] shrink-0" />
+                    ) : null}
+                    <span className="truncate">{currentSong.artist}</span>
                   </p>
                 </div>
               </button>
@@ -129,21 +131,41 @@ export function PlayerBar({
               <div className="flex items-center shrink-0">
                 <button
                   type="button"
+                  disabled={isDownloading}
+                  onClick={() =>
+                    isDownloaded ? onDeleteOfflineSong(currentSong) : onDownloadSong(currentSong)
+                  }
+                  aria-label={isDownloaded ? `Remove offline download` : `Download ${currentSong.title} offline`}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                    isDownloaded ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
+                  }`}
+                >
+                  {isDownloading ? (
+                    <Loader2 className="w-[18px] h-[18px] animate-spin text-[#1DB954]" />
+                  ) : isDownloaded ? (
+                    <CheckCircle2 className="w-[18px] h-[18px]" />
+                  ) : (
+                    <ArrowDownCircle className="w-[18px] h-[18px]" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => onToggleLike(currentSong)}
                   aria-label={isLiked ? `Unlike ${currentSong.title}` : `Like ${currentSong.title}`}
                   aria-pressed={isLiked}
-                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
                     isLiked ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
                   }`}
                 >
-                  <Heart className={`w-5 h-5 ${isLiked ? 'fill-[#1DB954]' : ''}`} />
+                  <Heart className={`w-[18px] h-[18px] ${isLiked ? 'fill-[#1DB954]' : ''}`} />
                 </button>
 
                 <button
                   type="button"
                   onClick={onTogglePlay}
-                  aria-label={isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
-                  className="w-11 h-11 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform"
+                  aria-label={isResolving ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
+                  className="w-10 h-10 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform"
                 >
                   {isResolving ? (
                     <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
@@ -156,7 +178,6 @@ export function PlayerBar({
               </div>
             </div>
 
-            {/* Thin bottom progress strip inside floating card */}
             <div aria-hidden="true" className="h-[2px] w-full bg-white/15">
               <div
                 className="h-full bg-[#1DB954] transition-[width] duration-150"
@@ -169,8 +190,8 @@ export function PlayerBar({
 
       {/* Desktop 3-Zone Spotify Player Bar */}
       <footer className="hidden lg:flex relative h-[84px] shrink-0 bg-black px-4 items-center justify-between gap-4 z-30">
-        {/* Left: Cover Art, Title, Artist, Like */}
-        <div className="flex items-center gap-3 min-w-0 w-[300px]">
+        {/* Left: Cover Art, Title, Artist, Like & Offline */}
+        <div className="flex items-center gap-3 min-w-0 w-[320px]">
           {currentSong ? (
             <>
               <button
@@ -221,6 +242,27 @@ export function PlayerBar({
 
               <button
                 type="button"
+                disabled={isDownloading}
+                onClick={() =>
+                  isDownloaded ? onDeleteOfflineSong(currentSong) : onDownloadSong(currentSong)
+                }
+                aria-label={isDownloaded ? 'Remove offline download' : 'Download track offline'}
+                title={isDownloaded ? 'Downloaded offline (click to delete)' : 'Download offline'}
+                className={`p-1.5 rounded-full transition-colors shrink-0 ${
+                  isDownloaded ? 'text-[#1DB954]' : 'text-[#B3B3B3] hover:text-white'
+                }`}
+              >
+                {isDownloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#1DB954]" />
+                ) : isDownloaded ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <ArrowDownCircle className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => onToggleLike(currentSong)}
                 aria-label={isLiked ? `Unlike ${currentSong.title}` : `Like ${currentSong.title}`}
                 aria-pressed={isLiked}
@@ -236,7 +278,7 @@ export function PlayerBar({
               <div className="w-14 h-14 rounded bg-[#282828] shrink-0" />
               <div className="min-w-0">
                 <p className="text-sm font-medium text-white truncate">Select a Tamil song</p>
-                <p className="text-xs text-[#B3B3B3] truncate">Load local 320 kbps audio to play</p>
+                <p className="text-xs text-[#B3B3B3] truncate">Tap any track to play or save offline</p>
               </div>
             </div>
           )}
@@ -278,8 +320,8 @@ export function PlayerBar({
               type="button"
               onClick={onTogglePlay}
               disabled={!currentSong}
-              aria-label={!currentSong ? 'Play' : isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
-              title={!currentSong ? 'Play' : isResolving ? 'Loading full song' : isPlaying ? 'Pause' : 'Play'}
+              aria-label={!currentSong ? 'Play' : isResolving ? 'Loading song' : isPlaying ? 'Pause' : 'Play'}
+              title={!currentSong ? 'Play' : isResolving ? 'Loading song' : isPlaying ? 'Pause' : 'Play'}
               className="w-8 h-8 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center disabled:opacity-35 transition-transform"
             >
               {isResolving ? (
@@ -331,57 +373,27 @@ export function PlayerBar({
             </button>
           </div>
 
-          {currentSong && !hasAudio ? (
-            isResolving ? (
-              <div className="flex items-center gap-2 text-[11px] font-medium text-[#1DB954]">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Loading full Tamil song...</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-3">
-                {onScrapeSong ? (
-                  <button
-                    type="button"
-                    onClick={() => onScrapeSong(currentSong)}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1DB954] hover:text-[#1ED760] transition-colors"
-                  >
-                    <PlugZap className="w-3.5 h-3.5" />
-                    <span>Play Full Song</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => onAttachLocalFile(currentSong)}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#B3B3B3] hover:text-white transition-colors"
-                >
-                  <HardDriveUpload className="w-3.5 h-3.5" />
-                  <span>Attach Local MP3 ({formatDuration(effectiveDuration)})</span>
-                </button>
-              </div>
-            )
-          ) : (
-            <div className="w-full flex items-center gap-2">
-              <span className="font-mono-tabular text-[11px] text-[#B3B3B3] w-9 text-right">
-                {formatDuration(currentTime)}
-              </span>
-              <input
-                type="range"
-                aria-label="Seek audio position"
-                min={0}
-                max={effectiveDuration || 100}
-                value={Math.min(currentTime, effectiveDuration || 100)}
-                disabled={!currentSong || !hasAudio}
-                onChange={(e) => onSeek(Number(e.target.value))}
-                className="player-slider flex-1 h-1 rounded-full"
-                style={{
-                  background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
-                }}
-              />
-              <span className="font-mono-tabular text-[11px] text-[#B3B3B3] w-9">
-                {formatDuration(effectiveDuration)}
-              </span>
-            </div>
-          )}
+          <div className="w-full flex items-center gap-2">
+            <span className="font-mono-tabular text-[11px] text-[#B3B3B3] w-9 text-right">
+              {formatDuration(hasAudio ? currentTime : 0)}
+            </span>
+            <input
+              type="range"
+              aria-label="Seek audio position"
+              min={0}
+              max={effectiveDuration || 100}
+              value={hasAudio ? Math.min(currentTime, effectiveDuration || 100) : 0}
+              disabled={!currentSong || !hasAudio}
+              onChange={(e) => onSeek(Number(e.target.value))}
+              className="player-slider flex-1 h-1 rounded-full disabled:opacity-45"
+              style={{
+                background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
+              }}
+            />
+            <span className="font-mono-tabular text-[11px] text-[#B3B3B3] w-9">
+              {formatDuration(effectiveDuration)}
+            </span>
+          </div>
         </div>
 
         {/* Right: Now Playing View, Queue Sidebar Toggle, Volume & Fullscreen */}

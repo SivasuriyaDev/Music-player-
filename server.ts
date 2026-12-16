@@ -290,26 +290,34 @@ async function startServer() {
   const scraperLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 45 });
   const playLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 240 });
 
-  // Safe SSRF-guarded HLS manifest & AAC/TS segment proxy for GaanaPy 320 kbps audio
-  app.get('/api/tamil/gaana-hls', async (req, res) => {
+  // Safe SSRF-guarded HLS manifest & AAC/TS segment proxy for Gaana 320 kbps audio
+  app.all('/api/tamil/gaana-hls', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return res.status(405).json({ error: 'Method not allowed.' });
+    }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl || !isAllowedGaanaCdnUrl(rawUrl)) {
       return res.status(403).json({ error: 'Only verified Gaana CDN HLS streams are allowed.' });
     }
 
     try {
+      const reqHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Origin: 'https://gaana.com',
+        Referer: 'https://gaana.com/',
+      };
+      if (typeof req.headers.range === 'string' && req.headers.range) {
+        reqHeaders.Range = req.headers.range;
+      }
+
       const upstream = await fetch(rawUrl, {
-        method: 'GET',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Origin: 'https://gaana.com',
-          Referer: 'https://gaana.com/',
-        },
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: reqHeaders,
         signal: AbortSignal.timeout(12000),
       });
 
-      if (!upstream.ok) {
+      if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: 'Upstream Gaana CDN stream unavailable.' });
       }
 
@@ -319,25 +327,86 @@ async function startServer() {
         /\.m3u8(\?|$)/i.test(rawUrl);
 
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Accept-Ranges', 'bytes');
 
       if (isManifest) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        if (req.method === 'HEAD') {
+          return res.status(200).end();
+        }
         const manifestText = await upstream.text();
         if (!manifestText.includes('#EXTM3U')) {
           return res.status(502).json({ error: 'Invalid HLS playlist returned by CDN.' });
         }
         const rewritten = rewriteGaanaHlsManifest(manifestText, upstream.url || rawUrl);
-        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         return res.status(200).send(rewritten);
       }
 
-      const bytes = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) {
+        res.setHeader('Content-Range', contentRange);
+      }
       res.setHeader('Content-Type', contentType || 'video/MP2T');
+      if (req.method === 'HEAD') {
+        const len = upstream.headers.get('content-length');
+        if (len) res.setHeader('Content-Length', len);
+        return res.status(upstream.status).end();
+      }
+
+      const bytes = Buffer.from(await upstream.arrayBuffer());
       res.setHeader('Content-Length', String(bytes.length));
-      return res.status(200).send(bytes);
+      return res.status(upstream.status === 206 ? 206 : 200).send(bytes);
     } catch (err) {
       console.error('Gaana HLS proxy error:', err);
       return res.status(502).json({ error: 'Failed to stream audio segment from CDN.' });
+    }
+  });
+
+  // Safe SSRF-guarded audio download proxy for browser offline caching when CDN lacks CORS headers
+  app.get('/api/tamil/offline-audio', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return res.status(400).json({ error: 'Invalid audio URL.' });
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\./.test(host)
+      ) {
+        return res.status(403).json({ error: 'Private network addresses are blocked.' });
+      }
+      const upstream = await fetch(parsed.href, {
+        method: 'GET',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: 'Failed to fetch audio file.' });
+      }
+      const ct = upstream.headers.get('content-type') || 'audio/mp4';
+      if (!/(audio|mp4|mpeg|aac|ogg|flac|octet-stream)/i.test(ct)) {
+        return res.status(415).json({ error: 'Unsupported media type for offline download.' });
+      }
+      const bytes = Buffer.from(await upstream.arrayBuffer());
+      if (bytes.length > 45 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Audio file too large for offline cache.' });
+      }
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Content-Length', String(bytes.length));
+      return res.status(200).send(bytes);
+    } catch {
+      return res.status(502).json({ error: 'Unable to download audio file.' });
     }
   });
 

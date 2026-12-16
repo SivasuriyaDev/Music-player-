@@ -1,4 +1,14 @@
-import { Clock, HardDrive, Heart, Pause, Play, Plus } from 'lucide-react';
+import {
+  ArrowDownCircle,
+  CheckCircle2,
+  Clock,
+  Heart,
+  Loader2,
+  Pause,
+  Play,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import type { Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
@@ -8,6 +18,11 @@ interface TrackTableProps {
   currentSongId?: string | null;
   isPlaying: boolean;
   likedSongIds: Set<string>;
+  isSongDownloaded?: (song: Song) => boolean;
+  downloadingSongIds?: Set<string>;
+  onDownloadSong?: (song: Song) => void;
+  onDeleteOfflineSong?: (song: Song) => void;
+  deleteOfflineMode?: boolean;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onToggleLike: (song: Song) => void;
   onRequestAddToPlaylist: (song: Song) => void;
@@ -21,6 +36,11 @@ export function TrackTable({
   currentSongId,
   isPlaying,
   likedSongIds,
+  isSongDownloaded,
+  downloadingSongIds,
+  onDownloadSong,
+  onDeleteOfflineSong,
+  deleteOfflineMode = false,
   onPlaySong,
   onToggleLike,
   onRequestAddToPlaylist,
@@ -39,17 +59,18 @@ export function TrackTable({
 
   return (
     <div className="w-full">
-      {/* Android / Mobile Native Touch Track Rows */}
+      {/* Mobile Native Touch Track Rows */}
       <div className="md:hidden divide-y divide-white/[0.04]">
         {songs.map((song) => {
           const isCurrent = currentSongId === song.id;
           const isLiked = likedSongIds.has(song.id);
-          const hasLocalAudio = Boolean(song.streamUrl);
+          const downloaded = Boolean(isSongDownloaded?.(song));
+          const downloading = Boolean(downloadingSongIds?.has(song.id));
 
           return (
             <div
               key={song.id}
-              className={`flex items-center gap-2.5 min-h-[62px] py-1.5 px-1 rounded-lg transition-colors ${
+              className={`flex items-center gap-2 min-h-[64px] py-1.5 px-1.5 rounded-lg transition-colors ${
                 isCurrent ? 'bg-white/[0.09]' : 'active:bg-white/[0.06]'
               }`}
             >
@@ -65,7 +86,7 @@ export function TrackTable({
                     className="w-12 h-12 rounded-md"
                   />
                   {isCurrent && isPlaying ? (
-                    <span className="absolute inset-0 rounded-md bg-black/45 flex items-center justify-center">
+                    <span className="absolute inset-0 rounded-md bg-black/50 flex items-center justify-center">
                       <Pause className="w-4 h-4 text-[#1DB954] fill-[#1DB954]" />
                     </span>
                   ) : null}
@@ -79,23 +100,62 @@ export function TrackTable({
                     {song.title}
                   </p>
                   <p className="text-xs text-[#B3B3B3] truncate mt-0.5 flex items-center gap-1.5">
-                    {hasLocalAudio ? (
-                      <HardDrive className="w-3 h-3 text-[#1DB954] shrink-0" aria-hidden="true" />
+                    {downloaded ? (
+                      <ArrowDownCircle
+                        className="w-3.5 h-3.5 text-[#1DB954] shrink-0"
+                        aria-label="Downloaded offline"
+                      />
                     ) : null}
-                    <span className="truncate">
-                      {song.artist}
-                      {song.bitrateLabel ? ` · ${song.bitrateLabel}` : ''}
-                    </span>
+                    <span className="truncate">{song.artist}</span>
                   </p>
                 </div>
               </button>
 
               <div className="flex items-center shrink-0">
+                {deleteOfflineMode && onDeleteOfflineSong ? (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteOfflineSong(song)}
+                    aria-label={`Delete offline download for ${song.title}`}
+                    title="Delete download"
+                    className="w-10 h-10 rounded-full text-zinc-300 active:text-red-400 hover:text-red-400 flex items-center justify-center transition-colors"
+                  >
+                    <Trash2 className="w-[18px] h-[18px]" />
+                  </button>
+                ) : onDownloadSong || onDeleteOfflineSong ? (
+                  <button
+                    type="button"
+                    disabled={downloading}
+                    onClick={() =>
+                      downloaded ? onDeleteOfflineSong?.(song) : onDownloadSong?.(song)
+                    }
+                    aria-label={
+                      downloading
+                        ? `Downloading ${song.title}`
+                        : downloaded
+                          ? `Remove offline download for ${song.title}`
+                          : `Download ${song.title} for offline playback`
+                    }
+                    title={downloaded ? 'Downloaded · Tap to delete' : 'Download offline'}
+                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                      downloaded ? 'text-[#1DB954]' : 'text-[#B3B3B3] active:text-white'
+                    }`}
+                  >
+                    {downloading ? (
+                      <Loader2 className="w-[18px] h-[18px] animate-spin text-[#1DB954]" />
+                    ) : downloaded ? (
+                      <CheckCircle2 className="w-[18px] h-[18px]" />
+                    ) : (
+                      <ArrowDownCircle className="w-[18px] h-[18px]" />
+                    )}
+                  </button>
+                ) : null}
+
                 <button
                   type="button"
                   onClick={() => onToggleLike(song)}
                   aria-label={isLiked ? `Remove ${song.title} from Liked Songs` : `Like ${song.title}`}
-                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
                     isLiked ? 'text-[#1DB954]' : 'text-[#B3B3B3] active:text-white'
                   }`}
                 >
@@ -105,7 +165,7 @@ export function TrackTable({
                   type="button"
                   onClick={() => onRequestAddToPlaylist(song)}
                   aria-label={`Add ${song.title} to playlist`}
-                  className="w-11 h-11 rounded-full text-[#B3B3B3] active:text-white flex items-center justify-center transition-colors"
+                  className="w-10 h-10 rounded-full text-[#B3B3B3] active:text-white flex items-center justify-center transition-colors"
                 >
                   <Plus className="w-5 h-5" />
                 </button>
@@ -123,8 +183,7 @@ export function TrackTable({
               <th className="py-2.5 pl-3 pr-2 w-10 text-center font-normal">#</th>
               <th className="py-2.5 px-2.5 font-normal">Title</th>
               <th className="py-2.5 px-2.5 font-normal">Album</th>
-              <th className="py-2.5 px-2.5 hidden xl:table-cell font-normal">Audio</th>
-              <th className="py-2.5 pl-2 pr-4 text-right w-32 font-normal">
+              <th className="py-2.5 pl-2 pr-4 text-right w-40 font-normal">
                 <span className="sr-only">Duration</span>
                 <Clock className="w-4 h-4 inline-block text-[#B3B3B3]" />
               </th>
@@ -134,7 +193,8 @@ export function TrackTable({
             {songs.map((song, idx) => {
               const isCurrent = currentSongId === song.id;
               const isLiked = likedSongIds.has(song.id);
-              const hasLocalAudio = Boolean(song.streamUrl);
+              const downloaded = Boolean(isSongDownloaded?.(song));
+              const downloading = Boolean(downloadingSongIds?.has(song.id));
 
               return (
                 <tr
@@ -168,7 +228,7 @@ export function TrackTable({
                     </button>
                   </td>
 
-                  <td className="py-2 px-2.5 max-w-[290px]">
+                  <td className="py-2 px-2.5 max-w-[320px]">
                     <div className="flex items-center gap-3 min-w-0">
                       <CoverArt
                         src={song.imageUrl}
@@ -185,45 +245,84 @@ export function TrackTable({
                         >
                           {song.title}
                         </button>
-                        {onSelectArtist ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSelectArtist(
-                                song.composer.split(',')[0]?.trim() ||
-                                  song.artist.split(',')[0]?.trim() ||
-                                  song.artist
-                              )
-                            }
-                            className="block max-w-full text-left text-xs text-[#B3B3B3] hover:text-white hover:underline truncate mt-0.5"
-                          >
-                            {song.artist}
-                          </button>
-                        ) : (
-                          <p className="text-xs text-[#B3B3B3] truncate mt-0.5">{song.artist}</p>
-                        )}
+                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                          {downloaded ? (
+                            <ArrowDownCircle
+                              className="w-3.5 h-3.5 text-[#1DB954] shrink-0"
+                              aria-label="Downloaded for offline playback"
+                            />
+                          ) : null}
+                          {onSelectArtist ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectArtist(
+                                  song.composer.split(',')[0]?.trim() ||
+                                    song.artist.split(',')[0]?.trim() ||
+                                    song.artist
+                                )
+                              }
+                              className="block max-w-full text-left text-xs text-[#B3B3B3] hover:text-white hover:underline truncate"
+                            >
+                              {song.artist}
+                            </button>
+                          ) : (
+                            <p className="text-xs text-[#B3B3B3] truncate">{song.artist}</p>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </td>
 
-                  <td className="py-2 px-2.5 max-w-[200px]">
+                  <td className="py-2 px-2.5 max-w-[220px]">
                     <p className="text-sm text-[#B3B3B3] group-hover:text-white truncate transition-colors">
                       {song.album}
                     </p>
                   </td>
 
-                  <td className="py-2 px-2.5 hidden xl:table-cell">
-                    <span
-                      className={`text-xs whitespace-nowrap font-mono-tabular ${
-                        hasLocalAudio ? 'text-[#1DB954] font-medium' : 'text-[#A7A7A7]'
-                      }`}
-                    >
-                      {song.bitrateLabel ? `${song.sourceLabel} · ${song.bitrateLabel}` : song.sourceLabel}
-                    </span>
-                  </td>
-
                   <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap rounded-r-md">
-                    <div className="inline-flex items-center justify-end gap-2">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {deleteOfflineMode && onDeleteOfflineSong ? (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteOfflineSong(song)}
+                          aria-label={`Delete offline download for ${song.title}`}
+                          title="Delete offline download"
+                          className="p-1.5 rounded text-zinc-400 hover:text-red-400 transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      ) : onDownloadSong || onDeleteOfflineSong ? (
+                        <button
+                          type="button"
+                          disabled={downloading}
+                          onClick={() =>
+                            downloaded ? onDeleteOfflineSong?.(song) : onDownloadSong?.(song)
+                          }
+                          aria-label={
+                            downloading
+                              ? `Downloading ${song.title}`
+                              : downloaded
+                                ? `Remove offline download for ${song.title}`
+                                : `Download ${song.title} offline`
+                          }
+                          title={downloaded ? 'Downloaded offline (click to delete)' : 'Download for offline playback'}
+                          className={`p-1 rounded transition-opacity focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                            downloading || downloaded
+                              ? 'text-[#1DB954] opacity-100'
+                              : 'text-[#B3B3B3] hover:text-white opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          {downloading ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : downloaded ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : (
+                            <ArrowDownCircle className="w-4 h-4" />
+                          )}
+                        </button>
+                      ) : null}
+
                       <button
                         type="button"
                         onClick={() => onToggleLike(song)}
