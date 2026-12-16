@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import Hls from 'hls.js';
 import {
   ArrowLeft,
+  BellRing,
   ChevronLeft,
   ChevronRight,
   Disc3,
@@ -61,6 +63,14 @@ import {
 } from './utils/mobileApiFallback';
 import { readJsonSafe, resolveApiUrl } from './utils/safeFetchJson';
 import {
+  addNativeMediaActionListener,
+  checkPlaybackNotificationPermission,
+  clearNativePlaybackNotification,
+  isNativeAndroidApp,
+  requestPlaybackNotificationPermission,
+  syncNativePlaybackNotification,
+} from './utils/nativeMediaBridge';
+import {
   formatTotalPlaylistDuration,
   isPreviewStreamUrl,
   preferTrackArtwork,
@@ -71,6 +81,8 @@ const LIKED_SONGS_KEY = 'isaistream_liked_songs_v1';
 const RECENT_SONGS_KEY = 'isaistream_recent_songs_v1';
 const SAVED_STREAMS_KEY = 'isaistream_saved_streams_v1';
 const PLAYBACK_RESUME_KEY = 'isaistream_playback_resume_v1';
+const NOTIF_PROMPT_ASKED_KEY = 'isaistream_notif_prompt_asked_v1';
+const NOTIF_BANNER_DISMISSED_KEY = 'isaistream_notif_banner_dismissed_v1';
 
 interface PersistedPlaybackState {
   song: Song;
@@ -399,6 +411,15 @@ export default function App() {
   const [songToAdd, setSongToAdd] = useState<Song | null>(null);
   const [refreshingPlaylistId, setRefreshingPlaylistId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<'granted' | 'denied' | 'prompt'>('prompt');
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(NOTIF_BANNER_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const hasAskedNotifSessionRef = useRef(false);
 
   const mobileMenuOpenRef = useRef(mobileMenuOpen);
   mobileMenuOpenRef.current = mobileMenuOpen;
@@ -439,6 +460,21 @@ export default function App() {
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 3400);
+  }, []);
+
+  useEffect(() => {
+    void checkPlaybackNotificationPermission().then((res) => {
+      setNotificationPermission(res.state);
+    });
+  }, []);
+
+  const dismissNotificationBanner = useCallback(() => {
+    setNotifBannerDismissed(true);
+    try {
+      window.localStorage.setItem(NOTIF_BANNER_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   const refreshOfflineSnapshot = useCallback(async () => {
@@ -1450,54 +1486,70 @@ export default function App() {
   }, [snapshotCurrentScroll, artistProfile, searchQuery, loadArtistProfile, executeSearch]);
 
   useEffect(() => {
-    if (!window.history.state?.isaiSentinel && !window.history.state?.isaiApp) {
+    let disposed = false;
+
+    const armBrowserHistory = (force = false) => {
+      if (isNativeAndroidApp()) return;
       try {
-        window.history.replaceState({ isaiSentinel: true }, '');
-        window.history.pushState({ isaiApp: true }, '');
+        if (force || (!window.history.state?.isaiSentinel && !window.history.state?.isaiApp)) {
+          window.history.replaceState({ isaiSentinel: true }, '');
+          window.history.pushState({ isaiApp: true }, '');
+        }
       } catch {
         // Ignore restricted history APIs
       }
-    }
+    };
 
-    const handleSystemBack = (fromSentinelPop: boolean) => {
+    armBrowserHistory(false);
+
+    // Chrome Android ignores pushState made before user activation; re-arm on first tap/key
+    const onFirstUserActivation = () => {
+      armBrowserHistory(true);
+    };
+    window.addEventListener('pointerdown', onFirstUserActivation, { once: true, capture: true });
+    window.addEventListener('keydown', onFirstUserActivation, { once: true, capture: true });
+
+    const handleSystemBack = (source: 'popstate' | 'native' | 'cordova') => {
       if (songToAddRef.current) {
         setSongToAdd(null);
-        if (fromSentinelPop) pushBrowserHistory();
+        if (source === 'popstate') pushBrowserHistory();
         return;
       }
       if (autoBuilderOpenRef.current) {
         setAutoBuilderOpen(false);
-        if (fromSentinelPop) pushBrowserHistory();
+        if (source === 'popstate') pushBrowserHistory();
         return;
       }
       if (mobileMenuOpenRef.current) {
         setMobileMenuOpen(false);
-        if (fromSentinelPop) pushBrowserHistory();
+        if (source === 'popstate') pushBrowserHistory();
         return;
       }
       if (fullScreenOpenRef.current) {
         setFullScreenOpen(false);
-        if (fromSentinelPop) pushBrowserHistory();
+        if (source === 'popstate') pushBrowserHistory();
         return;
       }
 
       const currNav = navStateRef.current;
       if (currNav.index > 0) {
         handleGoBack();
-        if (fromSentinelPop) pushBrowserHistory();
+        if (source === 'popstate') pushBrowserHistory();
         return;
       }
 
       const currView = currNav.entries[currNav.index]?.view;
       if (currView && currView !== 'home') {
         pushNav({ view: 'home', playlistId: null }, { skipBrowserHistory: true });
-        if (fromSentinelPop) pushBrowserHistory();
+        if (source === 'popstate') pushBrowserHistory();
         return;
       }
 
       const now = Date.now();
       if (now - lastRootBackAtRef.current < 2200) {
-        if (!fromSentinelPop) {
+        if (source === 'native' || isNativeAndroidApp()) {
+          void CapacitorApp.exitApp();
+        } else if (source === 'cordova') {
           try {
             window.history.back();
           } catch {
@@ -1509,23 +1561,48 @@ export default function App() {
 
       lastRootBackAtRef.current = now;
       showToast('Press back again to exit IsaiStream');
-      pushBrowserHistory();
+      if (source === 'popstate') {
+        pushBrowserHistory();
+      }
     };
 
-    const onPopState = (e: PopStateEvent) => {
-      handleSystemBack(Boolean(e.state?.isaiSentinel));
+    const onPopState = () => {
+      if (isNativeAndroidApp()) return;
+      handleSystemBack('popstate');
     };
 
     const onBackButton = (e: Event) => {
       e.preventDefault();
-      handleSystemBack(false);
+      handleSystemBack(isNativeAndroidApp() ? 'native' : 'cordova');
     };
 
     window.addEventListener('popstate', onPopState);
     document.addEventListener('backbutton', onBackButton);
+
+    let capBackHandle: { remove: () => Promise<void> } | null = null;
+    void CapacitorApp.addListener('backButton', () => {
+      handleSystemBack('native');
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          capBackHandle = handle;
+        }
+      })
+      .catch(() => {
+        // Running in standard web browser without Capacitor native bridge
+      });
+
     return () => {
+      disposed = true;
+      window.removeEventListener('pointerdown', onFirstUserActivation, { capture: true });
+      window.removeEventListener('keydown', onFirstUserActivation, { capture: true });
       window.removeEventListener('popstate', onPopState);
       document.removeEventListener('backbutton', onBackButton);
+      if (capBackHandle) {
+        void capBackHandle.remove();
+      }
     };
   }, [handleGoBack, pushNav, showToast]);
 
@@ -1774,8 +1851,51 @@ export default function App() {
     [isTrackPlayable, fetchResolvedAudioForSong, prefetchNextTrack, recordRecentSong, showToast]
   );
 
+  const ensureNotificationPermission = useCallback(
+    async (explicitClick = false) => {
+      if (!explicitClick) {
+        if (notificationPermission === 'granted' || hasAskedNotifSessionRef.current) {
+          return;
+        }
+        try {
+          if (window.localStorage.getItem(NOTIF_PROMPT_ASKED_KEY) === '1') {
+            return;
+          }
+          window.localStorage.setItem(NOTIF_PROMPT_ASKED_KEY, '1');
+        } catch {
+          // Ignore storage restrictions
+        }
+        hasAskedNotifSessionRef.current = true;
+      }
+
+      const res = await requestPlaybackNotificationPermission();
+      setNotificationPermission(res.state);
+      if (res.granted) {
+        const activeSong = resolvedCurrentSongRef.current;
+        if (activeSong) {
+          void syncNativePlaybackNotification({
+            title: activeSong.title,
+            artist: activeSong.artist || 'Tamil Hits',
+            album: activeSong.album || playingPlaylistRef.current?.name || 'IsaiStream',
+            artworkUrl: activeSong.imageUrl || undefined,
+            isPlaying: isPlayingRef.current,
+            positionSec: audioRef.current?.currentTime ?? currentTimeRef.current,
+            durationSec: durationRef.current || activeSong.durationSec || 0,
+          });
+        }
+        if (explicitClick) {
+          showToast('Playback & lock-screen notifications enabled');
+        }
+      } else if (explicitClick) {
+        showToast('Please allow notifications in phone/browser settings for lock-screen controls');
+      }
+    },
+    [notificationPermission, showToast]
+  );
+
   const handlePlaySong = useCallback(
     (song: Song, songQueue: Song[], sourcePlaylist?: PlayingPlaylistContext | null) => {
+      void ensureNotificationPermission(false);
       const resolved = resolveSingleSong(song) ?? song;
       const nextQueue = songQueue.length > 0 ? songQueue : [resolved];
 
@@ -1804,12 +1924,21 @@ export default function App() {
       recordRecentSong(resolved);
       prefetchNextTrack(resolved, nextQueue);
     },
-    [resolvedCurrentSong, resolveSingleSong, isTrackPlayable, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]
+    [
+      ensureNotificationPermission,
+      resolvedCurrentSong,
+      resolveSingleSong,
+      isTrackPlayable,
+      resolveAndPlaySong,
+      recordRecentSong,
+      prefetchNextTrack,
+    ]
   );
 
   const handlePlayPlaylist = useCallback(
     (playlist: Playlist, shuffle = false) => {
       if (playlist.songs.length === 0) return;
+      void ensureNotificationPermission(false);
       setPlayingPlaylist({ id: playlist.id, name: playlist.name, kind: 'playlist' });
 
       if (
@@ -1846,6 +1975,7 @@ export default function App() {
       prefetchNextTrack(firstTrack, list);
     },
     [
+      ensureNotificationPermission,
       resolvedCurrentSong,
       isTrackPlayable,
       resolveSongsWithCache,
@@ -1923,6 +2053,7 @@ export default function App() {
 
   const handleTogglePlayCurrent = useCallback(() => {
     if (!resolvedCurrentSong) return;
+    void ensureNotificationPermission(false);
     if (!isTrackPlayable(resolvedCurrentSong)) {
       void resolveAndPlaySong(resolvedCurrentSong, resolvedQueue, { autoAdvanceOnMiss: true });
       return;
@@ -1931,7 +2062,14 @@ export default function App() {
       applyPendingResumeSeek(audioRef.current);
     }
     setIsPlaying((p) => !p);
-  }, [resolvedCurrentSong, resolvedQueue, isTrackPlayable, resolveAndPlaySong, applyPendingResumeSeek]);
+  }, [
+    ensureNotificationPermission,
+    resolvedCurrentSong,
+    resolvedQueue,
+    isTrackPlayable,
+    resolveAndPlaySong,
+    applyPendingResumeSeek,
+  ]);
 
   const handleAudioEnded = useCallback(() => {
     if (repeatMode === 'one') {
@@ -1969,57 +2107,75 @@ export default function App() {
     return true;
   }, []);
 
-  // Update lock-screen & Bluetooth/headphone MediaSession metadata + playback state
+  // Update lock-screen & Bluetooth/headphone MediaSession + native Android MediaStyle notification
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
     if (!resolvedCurrentSong) {
-      try {
-        ms.metadata = null;
-        ms.playbackState = 'none';
-      } catch {
-        // Ignore
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.metadata = null;
+          navigator.mediaSession.playbackState = 'none';
+        } catch {
+          // Ignore
+        }
       }
+      void clearNativePlaybackNotification();
       return;
     }
 
     const rawArt = resolvedCurrentSong.imageUrl || '/app-icon.png';
     let artUrl = rawArt;
+    let fallbackAppIcon = '/app-icon.png';
     try {
       artUrl = new URL(rawArt, window.location.origin).href;
+      fallbackAppIcon = new URL('/app-icon.png', window.location.origin).href;
     } catch {
       artUrl = '/app-icon.png';
     }
 
-    if (typeof MediaMetadata !== 'undefined') {
-      try {
-        ms.metadata = new MediaMetadata({
-          title: resolvedCurrentSong.title,
-          artist: resolvedCurrentSong.artist || 'Tamil Hits',
-          album: resolvedCurrentSong.album || effectivePlayingPlaylist?.name || 'IsaiStream',
-          artwork: [
-            { src: artUrl, sizes: '256x256', type: 'image/jpeg' },
-            { src: artUrl, sizes: '512x512', type: 'image/jpeg' },
-          ],
-        });
-      } catch {
-        // Ignore MediaMetadata errors on restricted WebViews
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      const ms = navigator.mediaSession;
+      if (typeof MediaMetadata !== 'undefined') {
+        try {
+          ms.metadata = new MediaMetadata({
+            title: resolvedCurrentSong.title,
+            artist: resolvedCurrentSong.artist || 'Tamil Hits',
+            album: resolvedCurrentSong.album || effectivePlayingPlaylist?.name || 'IsaiStream',
+            artwork: [
+              { src: artUrl },
+              { src: fallbackAppIcon, sizes: '512x512', type: 'image/png' },
+            ],
+          });
+        } catch {
+          // Ignore MediaMetadata errors on restricted WebViews
+        }
       }
+
+      try {
+        ms.playbackState = isPlaying ? 'playing' : 'paused';
+      } catch {
+        // Ignore
+      }
+      syncMediaSessionPosition(audioRef.current);
     }
 
-    try {
-      ms.playbackState = isPlaying ? 'playing' : 'paused';
-    } catch {
-      // Ignore
-    }
-    syncMediaSessionPosition(audioRef.current);
-  }, [resolvedCurrentSong, effectivePlayingPlaylist, isPlaying, syncMediaSessionPosition]);
+    void syncNativePlaybackNotification({
+      title: resolvedCurrentSong.title,
+      artist: resolvedCurrentSong.artist || 'Tamil Hits',
+      album: resolvedCurrentSong.album || effectivePlayingPlaylist?.name || 'IsaiStream',
+      artworkUrl: resolvedCurrentSong.imageUrl || undefined,
+      isPlaying,
+      positionSec: audioRef.current?.currentTime ?? currentTimeRef.current,
+      durationSec: duration || resolvedCurrentSong.durationSec || 0,
+    });
+  }, [resolvedCurrentSong, effectivePlayingPlaylist, isPlaying, duration, syncMediaSessionPosition]);
 
-  // Register headphone / Bluetooth / notification media actions and hardware media keys
+  // Register headphone / Bluetooth / lock-screen notification actions (Web MediaSession + Native Android + HID Keys)
   useEffect(() => {
-    const ms = typeof navigator !== 'undefined' && 'mediaSession' in navigator
-      ? navigator.mediaSession
-      : null;
+    let disposed = false;
+    const ms =
+      typeof navigator !== 'undefined' && 'mediaSession' in navigator
+        ? navigator.mediaSession
+        : null;
 
     const registerAction = (
       action: MediaSessionAction,
@@ -2033,48 +2189,62 @@ export default function App() {
       }
     };
 
-    registerAction('play', () => {
+    const runPlay = () => {
       if (!shouldRunMediaAction('play')) return;
       if (!isPlayingRef.current) {
         handleTogglePlayRef.current();
       } else {
         audioRef.current?.play().catch(() => {});
       }
-    });
+    };
 
-    registerAction('pause', () => {
+    const runPause = () => {
       if (!shouldRunMediaAction('pause')) return;
       if (isPlayingRef.current) {
         setIsPlaying(false);
       } else {
         audioRef.current?.pause();
       }
-    });
+    };
 
-    registerAction('stop', () => {
+    const runToggle = () => {
+      const actionKey = isPlayingRef.current ? 'pause' : 'play';
+      if (!shouldRunMediaAction(actionKey)) return;
+      handleTogglePlayRef.current();
+    };
+
+    const runPrev = () => {
+      if (!shouldRunMediaAction('prev')) return;
+      handlePrevRef.current();
+    };
+
+    const runNext = () => {
+      if (!shouldRunMediaAction('next')) return;
+      handleNextRef.current();
+    };
+
+    const runStop = () => {
       if (!shouldRunMediaAction('stop')) return;
       setIsPlaying(false);
       handleSeekRef.current(0);
-    });
+    };
 
-    registerAction('previoustrack', () => {
-      if (!shouldRunMediaAction('prev')) return;
-      handlePrevRef.current();
-    });
-
-    registerAction('nexttrack', () => {
-      if (!shouldRunMediaAction('next')) return;
-      handleNextRef.current();
-    });
+    registerAction('play', runPlay);
+    registerAction('pause', runPause);
+    registerAction('stop', runStop);
+    registerAction('previoustrack', runPrev);
+    registerAction('nexttrack', runNext);
 
     registerAction('seekbackward', (details) => {
-      const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10;
+      const offset =
+        typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10;
       const cur = audioRef.current?.currentTime ?? currentTimeRef.current;
       handleSeekRef.current(Math.max(0, cur - offset));
     });
 
     registerAction('seekforward', (details) => {
-      const offset = typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10;
+      const offset =
+        typeof details.seekOffset === 'number' && details.seekOffset > 0 ? details.seekOffset : 10;
       const cur = audioRef.current?.currentTime ?? currentTimeRef.current;
       const maxDur = durationRef.current || cur + offset;
       handleSeekRef.current(Math.min(maxDur, cur + offset));
@@ -2090,40 +2260,27 @@ export default function App() {
       switch (e.key) {
         case 'MediaTrackNext':
           e.preventDefault();
-          if (shouldRunMediaAction('next')) {
-            handleNextRef.current();
-          }
+          runNext();
           break;
         case 'MediaTrackPrevious':
           e.preventDefault();
-          if (shouldRunMediaAction('prev')) {
-            handlePrevRef.current();
-          }
+          runPrev();
           break;
         case 'MediaPlayPause':
           e.preventDefault();
-          if (shouldRunMediaAction(isPlayingRef.current ? 'pause' : 'play')) {
-            handleTogglePlayRef.current();
-          }
+          runToggle();
           break;
         case 'MediaPlay':
           e.preventDefault();
-          if (shouldRunMediaAction('play') && !isPlayingRef.current) {
-            handleTogglePlayRef.current();
-          }
+          if (!isPlayingRef.current) runPlay();
           break;
         case 'MediaPause':
           e.preventDefault();
-          if (shouldRunMediaAction('pause') && isPlayingRef.current) {
-            setIsPlaying(false);
-          }
+          if (isPlayingRef.current) runPause();
           break;
         case 'MediaStop':
           e.preventDefault();
-          if (shouldRunMediaAction('stop')) {
-            setIsPlaying(false);
-            handleSeekRef.current(0);
-          }
+          runStop();
           break;
         default:
           break;
@@ -2132,8 +2289,50 @@ export default function App() {
 
     window.addEventListener('keydown', onMediaKeyDown);
 
+    let removeNativeMediaListener: (() => void) | null = null;
+    void addNativeMediaActionListener((evt) => {
+      switch (evt.action) {
+        case 'play':
+          runPlay();
+          break;
+        case 'pause':
+          runPause();
+          break;
+        case 'toggle':
+          runToggle();
+          break;
+        case 'next':
+          runNext();
+          break;
+        case 'previous':
+          runPrev();
+          break;
+        case 'stop':
+          runStop();
+          break;
+        case 'seekto':
+          if (typeof evt.positionSec === 'number' && Number.isFinite(evt.positionSec)) {
+            handleSeekRef.current(Math.max(0, evt.positionSec));
+          }
+          break;
+        default:
+          break;
+      }
+    }).then((cleanup) => {
+      if (!cleanup) return;
+      if (disposed) {
+        cleanup();
+      } else {
+        removeNativeMediaListener = cleanup;
+      }
+    });
+
     return () => {
+      disposed = true;
       window.removeEventListener('keydown', onMediaKeyDown);
+      if (removeNativeMediaListener) {
+        removeNativeMediaListener();
+      }
       registerAction('play', null);
       registerAction('pause', null);
       registerAction('stop', null);
@@ -2584,6 +2783,18 @@ export default function App() {
           if (el) {
             applyPendingResumeSeek(el);
             syncMediaSessionPosition(el);
+            const activeSong = resolvedCurrentSongRef.current;
+            if (activeSong) {
+              void syncNativePlaybackNotification({
+                title: activeSong.title,
+                artist: activeSong.artist || 'Tamil Hits',
+                album: activeSong.album || playingPlaylistRef.current?.name || 'IsaiStream',
+                artworkUrl: activeSong.imageUrl || undefined,
+                isPlaying: true,
+                positionSec: el.currentTime,
+                durationSec: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : durationRef.current,
+              });
+            }
           }
           if (!suppressAudioEventsRef.current && !isPlayingRef.current) {
             setIsPlaying(true);
@@ -2594,6 +2805,18 @@ export default function App() {
           if (el) {
             persistPlaybackSnapshot(el.currentTime);
             syncMediaSessionPosition(el);
+            const activeSong = resolvedCurrentSongRef.current;
+            if (activeSong) {
+              void syncNativePlaybackNotification({
+                title: activeSong.title,
+                artist: activeSong.artist || 'Tamil Hits',
+                album: activeSong.album || playingPlaylistRef.current?.name || 'IsaiStream',
+                artworkUrl: activeSong.imageUrl || undefined,
+                isPlaying: false,
+                positionSec: el.currentTime,
+                durationSec: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : durationRef.current,
+              });
+            }
           }
           if (!suppressAudioEventsRef.current && el && !el.ended && isPlayingRef.current) {
             setIsPlaying(false);
@@ -2897,6 +3120,34 @@ export default function App() {
                 >
                   Retry
                 </button>
+              </div>
+            ) : null}
+
+            {activeView === 'home' && notificationPermission !== 'granted' && !notifBannerDismissed ? (
+              <div className="mb-4 rounded-xl border border-[#1DB954]/30 bg-[#1DB954]/10 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BellRing className="w-4 h-4 text-[#1DB954] shrink-0" />
+                  <p className="text-xs text-zinc-200 truncate">
+                    Allow notifications for lock-screen player &amp; headphone controls
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void ensureNotificationPermission(true)}
+                    className="min-h-[30px] px-3 py-1 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold whitespace-nowrap"
+                  >
+                    Allow
+                  </button>
+                  <button
+                    type="button"
+                    onClick={dismissNotificationBanner}
+                    aria-label="Dismiss notification prompt"
+                    className="w-7 h-7 rounded-full text-zinc-400 hover:text-white flex items-center justify-center"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ) : null}
 
