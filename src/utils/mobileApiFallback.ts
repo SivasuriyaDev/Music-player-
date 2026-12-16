@@ -3,7 +3,7 @@ import {
   AUTO_PLAYLIST_DEFINITIONS,
   FALLBACK_SPOTIFY_TAMIL_TRACKS,
   SPOTIFY_TAMIL_DIRECTORY,
-} from '../data/tamilCatalogData';
+} from '../catalog/tamilCatalogData';
 import type {
   AutoPlaylistRule,
   Playlist,
