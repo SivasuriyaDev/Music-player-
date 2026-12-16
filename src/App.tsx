@@ -47,7 +47,7 @@ import {
   type OfflineSnapshot,
   type PlaylistDownloadProgress,
 } from './utils/offlineStore';
-import { readJsonSafe } from './utils/safeFetchJson';
+import { readJsonSafe, resolveApiUrl } from './utils/safeFetchJson';
 import {
   formatTotalPlaylistDuration,
   isPreviewStreamUrl,
@@ -115,7 +115,7 @@ function isHlsSong(song?: Song | null): boolean {
   return (
     Boolean(song.isHls) ||
     song.sourceType === 'gaana-hls' ||
-    song.streamUrl.startsWith('/api/tamil/gaana-hls') ||
+    song.streamUrl.includes('/api/tamil/gaana-hls') ||
     /\.m3u8(\?|$)/i.test(song.streamUrl)
   );
 }
@@ -459,7 +459,7 @@ export default function App() {
 
   const fetchResolvedAudioForSong = useCallback(async (song: Song, forceRefresh = false) => {
     try {
-      const res = await fetch('/api/tamil/resolve-audio', {
+      const res = await fetch(resolveApiUrl('/api/tamil/resolve-audio'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -495,7 +495,7 @@ export default function App() {
       const isGaana =
         data.playbackType === 'gaana-hls' ||
         Boolean(data.isHls) ||
-        Boolean(data.streamUrl?.startsWith('/api/tamil/gaana-hls'));
+        Boolean(data.streamUrl?.includes('/api/tamil/gaana-hls'));
       const isJioSaavn = !isGaana && data.playbackType === 'jiosaavn-aac';
       const resolvedPlaybackType: 'gaana-hls' | 'jiosaavn-aac' | 'direct-audio' = isGaana
         ? 'gaana-hls'
@@ -643,8 +643,9 @@ export default function App() {
           manifestLoadingMaxRetry: 2,
           fragLoadingMaxRetry: 2,
         });
+        const streamHref = resolveApiUrl(resolvedCurrentSong.streamUrl);
         hlsRef.current = hls;
-        hls.loadSource(resolvedCurrentSong.streamUrl);
+        hls.loadSource(streamHref);
         hls.attachMedia(audio);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (!cancelled && isPlayingRef.current) {
@@ -704,9 +705,10 @@ export default function App() {
         return;
       }
 
-      const targetHref = new URL(resolvedCurrentSong.streamUrl, window.location.origin).href;
+      const streamHref = resolveApiUrl(resolvedCurrentSong.streamUrl);
+      const targetHref = new URL(streamHref, window.location.origin).href;
       if (audio.src !== targetHref) {
-        audio.src = resolvedCurrentSong.streamUrl;
+        audio.src = streamHref;
         audio.load();
       }
 
@@ -803,7 +805,7 @@ export default function App() {
     setAutoLoading(true);
     setAutoError(null);
     try {
-      const res = await fetch(`/api/tamil/playlists/auto${refresh ? '?refresh=1' : ''}`);
+      const res = await fetch(resolveApiUrl(`/api/tamil/playlists/auto${refresh ? '?refresh=1' : ''}`));
       if (!res.ok) throw new Error('Failed to fetch Tamil auto-playlists');
       const data = await readJsonSafe<{ playlists: Playlist[]; featuredSongs: Song[] }>(res);
       setAutoPlaylists(data.playlists);
@@ -826,7 +828,7 @@ export default function App() {
 
   const fetchSpotifyDirectory = useCallback(async () => {
     try {
-      const res = await fetch('/api/spotify/directory');
+      const res = await fetch(resolveApiUrl('/api/spotify/directory'));
       if (!res.ok) return;
       const data = await readJsonSafe<{ items?: SpotifyDirectoryItem[] }>(res);
       setSpotifyDirectory(data.items ?? []);
@@ -837,7 +839,7 @@ export default function App() {
 
   const fetchSavedStreamsFromServer = useCallback(async () => {
     try {
-      const res = await fetch('/api/tamil/saved-tracks');
+      const res = await fetch(resolveApiUrl('/api/tamil/saved-tracks'));
       if (!res.ok) return;
       const data = await readJsonSafe<{
         tracks?: Array<{
@@ -936,7 +938,7 @@ export default function App() {
     setSearchLoading(true);
     setSearchError(null);
     try {
-      const res = await fetch(`/api/tamil/search?q=${encodeURIComponent(clean)}&limit=28`);
+      const res = await fetch(resolveApiUrl(`/api/tamil/search?q=${encodeURIComponent(clean)}&limit=28`));
       if (!res.ok) throw new Error('Search failed');
       const data = await readJsonSafe<{ songs: Song[] }>(res);
       setSearchResults(data.songs);
@@ -951,7 +953,7 @@ export default function App() {
     async (clean: string) => {
       setArtistLoading(true);
       try {
-        const res = await fetch(`/api/tamil/artist?name=${encodeURIComponent(clean)}`);
+        const res = await fetch(resolveApiUrl(`/api/tamil/artist?name=${encodeURIComponent(clean)}`));
         if (!res.ok) throw new Error('Artist lookup failed');
         const data = await readJsonSafe<ArtistProfileData>(res);
         setArtistProfile(data);
@@ -1029,7 +1031,7 @@ export default function App() {
       for (let i = 0; i < pending.length; i += 15) {
         const chunk = pending.slice(i, i + 15);
         try {
-          const res = await fetch('/api/tamil/playlists/resolve-all', {
+          const res = await fetch(resolveApiUrl('/api/tamil/playlists/resolve-all'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1070,7 +1072,7 @@ export default function App() {
             const isGaana =
               r.playbackType === 'gaana-hls' ||
               Boolean(r.isHls) ||
-              Boolean(r.streamUrl?.startsWith('/api/tamil/gaana-hls'));
+              Boolean(r.streamUrl?.includes('/api/tamil/gaana-hls'));
             const isJioSaavn = !isGaana && r.playbackType === 'jiosaavn-aac';
             const songMeta = songLookup.get(songId);
             const binding: SavedStreamBinding = {
@@ -1582,7 +1584,7 @@ export default function App() {
 
       setLoadingDirectoryId(item.id);
       try {
-        const res = await fetch(`/api/spotify/directory/${encodeURIComponent(item.id)}`);
+        const res = await fetch(resolveApiUrl(`/api/spotify/directory/${encodeURIComponent(item.id)}`));
         if (!res.ok) throw new Error('Unable to load Spotify Tamil playlist');
         const data = await readJsonSafe<{ playlist: Playlist }>(res);
         setDirectoryPlaylists((prev) => [data.playlist, ...prev.filter((p) => p.id !== data.playlist.id)]);
@@ -1685,7 +1687,7 @@ export default function App() {
     if (!playlist.autoRule) return;
     setRefreshingPlaylistId(playlist.id);
     try {
-      const res = await fetch('/api/tamil/playlists/generate', {
+      const res = await fetch(resolveApiUrl('/api/tamil/playlists/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

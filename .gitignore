@@ -10,3 +10,6 @@ data/
 *.log
 .env*
 !.env.example
+android/
+*.jks
+*.keystore

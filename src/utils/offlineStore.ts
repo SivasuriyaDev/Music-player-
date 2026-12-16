@@ -1,5 +1,6 @@
 import Hls, { type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from 'hls.js';
 import type { Playlist, Song } from '../types/music';
+import { resolveApiUrl } from './safeFetchJson';
 
 const DB_NAME = 'isaistream_offline_v1';
 const DB_VERSION = 1;
@@ -109,7 +110,7 @@ function isHlsStream(song: Song): boolean {
   return (
     Boolean(song.isHls) ||
     song.sourceType === 'gaana-hls' ||
-    song.streamUrl.startsWith('/api/tamil/gaana-hls') ||
+    song.streamUrl.includes('/api/tamil/gaana-hls') ||
     /\.m3u8(\?|$)/i.test(song.streamUrl)
   );
 }
@@ -276,7 +277,7 @@ async function fetchDirectAudioBlob(streamUrl: string, signal?: AbortSignal): Pr
   } catch (err) {
     if (signal?.aborted) throw err;
     if (/^https:\/\//i.test(streamUrl)) {
-      const proxyUrl = `/api/tamil/offline-audio?url=${encodeURIComponent(streamUrl)}`;
+      const proxyUrl = resolveApiUrl(`/api/tamil/offline-audio?url=${encodeURIComponent(streamUrl)}`);
       return await tryFetch(proxyUrl);
     }
     throw err;
@@ -324,7 +325,8 @@ async function fetchHlsPackageForOffline(
   keys: ArrayBuffer[];
   sizeBytes: number;
 }> {
-  const masterRes = await fetch(manifestUrl, { signal });
+  const resolvedManifestUrl = resolveApiUrl(manifestUrl);
+  const masterRes = await fetch(resolvedManifestUrl, { signal });
   if (!masterRes.ok) {
     throw new Error(`HLS playlist error (${masterRes.status})`);
   }
@@ -334,7 +336,7 @@ async function fetchHlsPackageForOffline(
   }
 
   let variantText = masterText;
-  let variantHref = resolveRelativeUrl(manifestUrl, window.location.origin);
+  let variantHref = resolveRelativeUrl(resolvedManifestUrl, window.location.origin);
 
   const variantUrl = pickHighestBandwidthVariantUrl(masterText, variantHref);
   if (variantUrl) {

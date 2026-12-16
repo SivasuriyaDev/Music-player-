@@ -1,7 +1,7 @@
 import { ExternalLink, Link2, Loader2, Play, Search, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Playlist, SpotifyDirectoryItem, SpotifySearchResult } from '../types/music';
-import { readJsonSafe } from '../utils/safeFetchJson';
+import { readJsonSafe, resolveApiUrl } from '../utils/safeFetchJson';
 import { sanitizeHttpUrl } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 
@@ -53,7 +53,7 @@ export function SpotifyDirectoryView({
     setMatchError(null);
 
     try {
-      const res = await fetch('/api/spotify/match', {
+      const res = await fetch(resolveApiUrl('/api/spotify/match'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input }),
@@ -94,7 +94,7 @@ export function SpotifyDirectoryView({
     setMatchError(null);
     setLastSearchedQuery(clean);
     try {
-      const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(clean)}`);
+      const res = await fetch(resolveApiUrl(`/api/spotify/search?q=${encodeURIComponent(clean)}`));
       const data = await readJsonSafe<{ results?: SpotifySearchResult[]; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Spotify playlist search failed.');

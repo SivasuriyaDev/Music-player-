@@ -1,7 +1,7 @@
 import { Plus, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import type { AutoPlaylistRule, Playlist, Song } from '../types/music';
-import { readJsonSafe } from '../utils/safeFetchJson';
+import { readJsonSafe, resolveApiUrl } from '../utils/safeFetchJson';
 
 interface AutoPlaylistModalProps {
   open: boolean;
@@ -26,7 +26,7 @@ export function AutoPlaylistModal({ open, onClose, onGenerated }: AutoPlaylistMo
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/tamil/playlists/generate', {
+      const res = await fetch(resolveApiUrl('/api/tamil/playlists/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
