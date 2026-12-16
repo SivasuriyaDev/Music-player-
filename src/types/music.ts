@@ -19,6 +19,7 @@ export interface Song {
   sourceType: SongSourceType;
   sourceLabel: string;
   bitrateLabel?: string;
+  isPreview?: boolean;
   playCount?: number;
   movie?: string;
   lyricist?: string;

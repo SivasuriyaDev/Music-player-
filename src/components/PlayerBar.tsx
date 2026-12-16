@@ -6,6 +6,7 @@ import {
   PanelRight,
   Pause,
   Play,
+  PlugZap,
   Repeat,
   Repeat1,
   Shuffle,
@@ -45,6 +46,7 @@ interface PlayerBarProps {
   onOpenPlayerPage: () => void;
   onSelectArtist: (artistName: string) => void;
   onAttachLocalFile: (song?: Song) => void;
+  onScrapeSong?: (song: Song) => void;
 }
 
 export function PlayerBar({
@@ -74,6 +76,7 @@ export function PlayerBar({
   onOpenPlayerPage,
   onSelectArtist,
   onAttachLocalFile,
+  onScrapeSong,
 }: PlayerBarProps) {
   const hasAudio = Boolean(currentSong?.streamUrl);
   const effectiveDuration = duration > 0 ? duration : currentSong?.durationSec || 0;
@@ -182,15 +185,17 @@ export function PlayerBar({
               </button>
 
               <div className="min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={onOpenPlayerPage}
-                  className={`block max-w-full text-left text-sm font-medium truncate hover:underline ${
-                    playerPageActive ? 'text-[#1DB954]' : 'text-white'
-                  }`}
-                >
-                  {currentSong.title}
-                </button>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={onOpenPlayerPage}
+                    className={`block min-w-0 text-left text-sm font-medium truncate hover:underline ${
+                      playerPageActive ? 'text-[#1DB954]' : 'text-white'
+                    }`}
+                  >
+                    {currentSong.title}
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
@@ -320,14 +325,26 @@ export function PlayerBar({
           </div>
 
           {currentSong && !hasAudio ? (
-            <button
-              type="button"
-              onClick={() => onAttachLocalFile(currentSong)}
-              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#B3B3B3] hover:text-[#1DB954] transition-colors"
-            >
-              <HardDriveUpload className="w-3.5 h-3.5" />
-              <span>Attach local 320 kbps MP3 to play ({formatDuration(effectiveDuration)})</span>
-            </button>
+            <div className="flex items-center gap-3">
+              {onScrapeSong ? (
+                <button
+                  type="button"
+                  onClick={() => onScrapeSong(currentSong)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1DB954] hover:text-[#1ED760] transition-colors"
+                >
+                  <PlugZap className="w-3.5 h-3.5" />
+                  <span>Search Multi-Source</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => onAttachLocalFile(currentSong)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#B3B3B3] hover:text-white transition-colors"
+              >
+                <HardDriveUpload className="w-3.5 h-3.5" />
+                <span>Attach Local MP3 ({formatDuration(effectiveDuration)})</span>
+              </button>
+            </div>
           ) : (
             <div className="w-full flex items-center gap-2">
               <span className="font-mono-tabular text-[11px] text-[#B3B3B3] w-9 text-right">

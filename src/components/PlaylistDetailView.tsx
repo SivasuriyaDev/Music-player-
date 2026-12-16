@@ -2,7 +2,6 @@ import {
   Check,
   Copy,
   Download,
-  ExternalLink,
   HardDriveUpload,
   Pause,
   Play,
@@ -18,7 +17,6 @@ import {
   formatTotalPlaylistDuration,
   generateM3UPlaylist,
   generateSpotifyCopyText,
-  sanitizeHttpUrl,
 } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
@@ -74,8 +72,6 @@ export function PlaylistDetailView({
   const localMatchedCount = playlist.songs.filter((s) => Boolean(s.streamUrl)).length;
   const isThisPlaylistPlaying =
     isPlaying && Boolean(currentSongId) && playlist.songs.some((s) => s.id === currentSongId);
-
-  const safeSpotifyUrl = sanitizeHttpUrl(playlist.spotifyUrl);
 
   const handleDownloadM3U = () => {
     const m3u = generateM3UPlaylist(playlist.name, playlist.songs);
@@ -145,22 +141,8 @@ export function PlaylistDetailView({
               <>
                 <span aria-hidden="true" className="text-white/60">·</span>
                 <span className="text-[#1DB954] font-semibold font-mono-tabular">
-                  {localMatchedCount} local matched
+                  {localMatchedCount} verified audio
                 </span>
-              </>
-            ) : null}
-            {safeSpotifyUrl ? (
-              <>
-                <span aria-hidden="true" className="text-white/60">·</span>
-                <a
-                  href={safeSpotifyUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-white/80 hover:text-white hover:underline whitespace-nowrap"
-                >
-                  <span>Spotify</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
               </>
             ) : null}
           </div>
@@ -195,12 +177,12 @@ export function PlaylistDetailView({
                   type="button"
                   disabled={syncingConnector}
                   onClick={() => onSyncConnector(playlist.id)}
-                  aria-label="Load songs from active Scraper Studio connector"
-                  title="Sync Active Connector Songs"
-                  className="min-h-[44px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  aria-label="Find, verify, and sync audio download links for this playlist"
+                  title="Find audio download links across all enabled Scraper Studio sources, verify them, and sync playable songs"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-full bg-[#1DB954]/20 hover:bg-[#1DB954]/30 border border-[#1DB954]/40 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   <PlugZap className={`w-4 h-4 text-[#1DB954] shrink-0 ${syncingConnector ? 'animate-pulse' : ''}`} />
-                  <span>{syncingConnector ? 'Syncing...' : 'Sync Connector'}</span>
+                  <span>{syncingConnector ? 'Verifying & Syncing...' : 'Find, Verify & Sync'}</span>
                 </button>
               ) : null}
 

@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Playlist, Song } from '../types/music';
 import type {
+  AudioLinkVerificationResult,
   ExtractedMetadataRecord,
   ScraperConfig,
   ScraperJobRecord,
@@ -151,13 +152,36 @@ export function ScraperDashboardView({
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Search & Intelligent Matching
-  const [selectedSearchSourceId, setSelectedSearchSourceId] = useState<string>('');
+  const ALL_ENABLED_SOURCES = '__ALL__';
+  const [selectedSearchSourceId, setSelectedSearchSourceId] = useState<string>(ALL_ENABLED_SOURCES);
+  const [selectedPlaylistScope, setSelectedPlaylistScope] = useState<string>('__ALL__');
   const [searchQuery, setSearchQuery] = useState('Munbe Vaa');
-  const [searchMaxPages, setSearchMaxPages] = useState<number>(3);
+  const [searchMaxPages, setSearchMaxPages] = useState<number>(500);
   const [searching, setSearching] = useState(false);
+  const [scrapingPlaylists, setScrapingPlaylists] = useState(false);
   const [loadingMorePages, setLoadingMorePages] = useState(false);
   const [extractedResults, setExtractedResults] = useState<ExtractedMetadataRecord[]>([]);
   const [matchCandidates, setMatchCandidates] = useState<SongMatchCandidate[]>([]);
+  const [multiSourceReports, setMultiSourceReports] = useState<
+    Array<{
+      id: string;
+      name: string;
+      ok: boolean;
+      extractedCount: number;
+      matchedCount: number;
+      pagesFetched: number;
+      error: string | null;
+    }>
+  >([]);
+  const [queriesSearchedCount, setQueriesSearchedCount] = useState<number | null>(null);
+  const [verificationSummary, setVerificationSummary] = useState<{
+    foundLinks: number;
+    verifiedLinks: number;
+    rejectedLinks: number;
+    robotsBlocked: number;
+  } | null>(null);
+  const [verifyingExtractedIds, setVerifyingExtractedIds] = useState<Record<string, boolean>>({});
+  const [verifyingAllLinks, setVerifyingAllLinks] = useState(false);
   const [searchCached, setSearchCached] = useState(false);
   const [searchPagesFetched, setSearchPagesFetched] = useState(0);
   const [searchNextStartPage, setSearchNextStartPage] = useState<number | null>(null);
@@ -224,9 +248,13 @@ export function ScraperDashboardView({
       setSources(srcData.sources);
       setStatistics(statData.statistics);
 
-      const firstEnabled = srcData.sources.find((s) => s.enabled) ?? srcData.sources[0];
-      if (firstEnabled && !selectedSearchSourceId) {
-        setSelectedSearchSourceId(firstEnabled.id);
+      const activeNonTrial = srcData.sources.filter(
+        (s) => s.enabled && s.id !== 'itunes_tamil_metadata'
+      );
+      if (!selectedSearchSourceId) {
+        setSelectedSearchSourceId(
+          activeNonTrial.length > 0 ? ALL_ENABLED_SOURCES : srcData.sources[0]?.id ?? ''
+        );
       }
       if (srcData.sources[0] && !selectedLogSourceId) {
         setSelectedLogSourceId(srcData.sources[0].id);
@@ -533,36 +561,41 @@ export function ScraperDashboardView({
     URL.revokeObjectURL(url);
   };
 
+  const buildCompactPlaylists = () =>
+    playlists.slice(0, 25).map((pl) => ({
+      ...pl,
+      songs: pl.songs.slice(0, 80).map((s: Song) => ({
+        ...s,
+        streamUrl: '',
+      })),
+    }));
+
   const executeSearchPages = async (options: { startPage?: number; append?: boolean } = {}) => {
     if (!selectedSearchSourceId || !searchQuery.trim()) return;
     const isAppend = Boolean(options.append);
+    const isMultiSource = selectedSearchSourceId === ALL_ENABLED_SOURCES;
     if (isAppend) {
       setLoadingMorePages(true);
     } else {
       setSearching(true);
     }
     setBannerError(null);
+    setBannerSuccess(null);
     try {
-      const compactPlaylists = playlists.slice(0, 20).map((pl) => ({
-        ...pl,
-        songs: pl.songs.slice(0, 60).map((s: Song) => ({
-          ...s,
-          streamUrl: '',
-        })),
-      }));
-      const res = await fetch(
-        `/api/scrapers/${encodeURIComponent(selectedSearchSourceId)}/search`,
-        {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
-            query: searchQuery.trim(),
-            playlists: compactPlaylists,
-            maxPages: isAppend ? 1 : searchMaxPages,
-            ...(options.startPage !== undefined ? { startPage: options.startPage } : {}),
-          }),
-        }
-      );
+      const compactPlaylists = buildCompactPlaylists();
+      const endpoint = isMultiSource
+        ? '/api/scrapers/search-all'
+        : `/api/scrapers/${encodeURIComponent(selectedSearchSourceId)}/search`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          query: searchQuery.trim(),
+          playlists: compactPlaylists,
+          maxPages: isAppend ? 1 : searchMaxPages,
+          ...(options.startPage !== undefined ? { startPage: options.startPage } : {}),
+        }),
+      });
       const data = await readJsonSafe<{
         cached?: boolean;
         results?: ExtractedMetadataRecord[];
@@ -571,6 +604,22 @@ export function ScraperDashboardView({
         nextStartPage?: number | null;
         hasMorePages?: boolean;
         diagnostic?: string;
+        verificationSummary?: {
+          foundLinks: number;
+          verifiedLinks: number;
+          rejectedLinks: number;
+          robotsBlocked: number;
+        };
+        sourceReports?: Array<{
+          id: string;
+          name: string;
+          ok: boolean;
+          extractedCount: number;
+          matchedCount: number;
+          pagesFetched: number;
+          error: string | null;
+        }>;
+        queriesSearched?: number;
         error?: string;
       }>(res);
       if (!res.ok) {
@@ -603,9 +652,12 @@ export function ScraperDashboardView({
         setSearchPagesFetched(data.pagesFetched ?? 1);
       }
 
+      setMultiSourceReports(Array.isArray(data.sourceReports) ? data.sourceReports : []);
+      setQueriesSearchedCount(typeof data.queriesSearched === 'number' ? data.queriesSearched : null);
+      setVerificationSummary(data.verificationSummary ?? null);
       setSearchCached(Boolean(data.cached));
       setSearchNextStartPage(data.nextStartPage ?? null);
-      setSearchHasMore(Boolean(data.hasMorePages) && incomingResults.length > 0);
+      setSearchHasMore(!isMultiSource && Boolean(data.hasMorePages) && incomingResults.length > 0);
       setSearchDiagnostic(incomingResults.length === 0 ? (data.diagnostic ?? null) : null);
       await loadDashboardData();
     } catch (err) {
@@ -613,6 +665,178 @@ export function ScraperDashboardView({
     } finally {
       setSearching(false);
       setLoadingMorePages(false);
+    }
+  };
+
+  const handleScrapeAllPlaylistSongs = async () => {
+    setScrapingPlaylists(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const compactPlaylists = buildCompactPlaylists();
+      const res = await fetch('/api/scrapers/search-all', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          scrapeAllPlaylists: true,
+          playlistId: selectedPlaylistScope === '__ALL__' ? undefined : selectedPlaylistScope,
+          playlists: compactPlaylists,
+          maxPages: searchMaxPages,
+        }),
+      });
+      const data = await readJsonSafe<{
+        queriesSearched?: number;
+        sourcesSearched?: number;
+        results?: ExtractedMetadataRecord[];
+        matches?: SongMatchCandidate[];
+        pagesFetched?: number;
+        verificationSummary?: {
+          foundLinks: number;
+          verifiedLinks: number;
+          rejectedLinks: number;
+          robotsBlocked: number;
+        };
+        sourceReports?: Array<{
+          id: string;
+          name: string;
+          ok: boolean;
+          extractedCount: number;
+          matchedCount: number;
+          pagesFetched: number;
+          error: string | null;
+        }>;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Multi-source playlist scrape failed.');
+      }
+
+      const incomingResults = data.results ?? [];
+      const incomingMatches = data.matches ?? [];
+      setExtractedResults(incomingResults);
+      setMatchCandidates(incomingMatches);
+      setMultiSourceReports(Array.isArray(data.sourceReports) ? data.sourceReports : []);
+      setQueriesSearchedCount(data.queriesSearched ?? null);
+      setVerificationSummary(data.verificationSummary ?? null);
+      setSearchPagesFetched(data.pagesFetched ?? 0);
+      setSearchCached(false);
+      setSearchHasMore(false);
+      setSearchNextStartPage(null);
+      setSearchDiagnostic(null);
+      const vs = data.verificationSummary;
+      const verifyNote =
+        vs && vs.foundLinks > 0
+          ? ` Found ${vs.foundLinks} download links (${vs.verifiedLinks} verified playable${
+              vs.robotsBlocked > 0 ? `, ${vs.robotsBlocked} blocked by robots.txt` : ''
+            }).`
+          : '';
+      setBannerSuccess(
+        `Searched ${data.queriesSearched ?? 0} playlist songs across ${data.sourcesSearched ?? 0} enabled connector(s): extracted ${incomingResults.length} records and ${incomingMatches.length} playlist matches.${verifyNote}`
+      );
+      await loadDashboardData();
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Multi-source playlist scrape failed.');
+    } finally {
+      setScrapingPlaylists(false);
+    }
+  };
+
+  const handleVerifyExtractedLinks = async (
+    records: ExtractedMetadataRecord[],
+    isBatch = false
+  ) => {
+    const withLinks = records.filter((r) => Boolean(sanitizeHttpUrl(r.audioUrl))).slice(0, 30);
+    if (withLinks.length === 0) return;
+
+    if (isBatch) {
+      setVerifyingAllLinks(true);
+    } else {
+      setVerifyingExtractedIds((prev) => {
+        const next = { ...prev };
+        for (const rec of withLinks) next[rec.id] = true;
+        return next;
+      });
+    }
+    setBannerError(null);
+    setBannerSuccess(null);
+
+    try {
+      const res = await fetch('/api/scrapers/verify-links', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          extractedIds: withLinks.map((r) => r.id),
+          forceRefresh: true,
+        }),
+      });
+      const data = await readJsonSafe<{
+        results?: Array<AudioLinkVerificationResult & { extractedId?: string }>;
+        summary?: {
+          total: number;
+          verified: number;
+          rejected: number;
+          robotsBlocked: number;
+        };
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to verify audio download links.');
+      }
+
+      const byUrl = new Map<string, AudioLinkVerificationResult>();
+      for (const item of data.results ?? []) {
+        byUrl.set(item.url, item);
+      }
+
+      setExtractedResults((prev) =>
+        prev.map((rec) => {
+          const clean = sanitizeHttpUrl(rec.audioUrl);
+          if (!clean) return rec;
+          const check = byUrl.get(clean);
+          if (!check) return rec;
+          return {
+            ...rec,
+            audioVerified: check.verified,
+            audioVerifyStatus: check.status,
+            audioVerifyReason: check.reason,
+            audioContentType: check.contentType,
+            audioFileSize: check.contentLength,
+            audioFileSizeLabel: check.fileSizeLabel,
+            audioCheckedAt: check.checkedAt,
+            audioFormat: check.detectedFormat ?? rec.audioFormat,
+          };
+        })
+      );
+
+      if (data.summary) {
+        setVerificationSummary({
+          foundLinks: data.summary.total,
+          verifiedLinks: data.summary.verified,
+          rejectedLinks: data.summary.rejected,
+          robotsBlocked: data.summary.robotsBlocked,
+        });
+        setBannerSuccess(
+          `Verified ${data.summary.verified} of ${data.summary.total} audio download link(s)${
+            data.summary.robotsBlocked > 0
+              ? ` (${data.summary.robotsBlocked} blocked by robots.txt)`
+              : data.summary.rejected > 0
+                ? ` (${data.summary.rejected} rejected)`
+                : ''
+          }.`
+        );
+      }
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Link verification failed.');
+    } finally {
+      if (isBatch) {
+        setVerifyingAllLinks(false);
+      } else {
+        setVerifyingExtractedIds((prev) => {
+          const next = { ...prev };
+          for (const rec of withLinks) delete next[rec.id];
+          return next;
+        });
+      }
     }
   };
 
@@ -762,7 +986,7 @@ export function ScraperDashboardView({
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                <span>{syncingConnectors ? 'Syncing...' : 'Sync to Playlists'}</span>
+                <span>{syncingConnectors ? 'Verifying & Syncing...' : 'Find, Verify & Sync'}</span>
               </button>
             ) : null}
             <button
@@ -897,6 +1121,12 @@ export function ScraperDashboardView({
                             {(src.config.audioFormats?.length === 1 && src.config.audioFormats[0] === 'mp3')
                               ? 'MP3 Only'
                               : 'Audio Only'}
+                          </span>
+                        ) : null}
+                        {src.config.search?.pagination &&
+                        src.config.search.pagination.type !== 'none' ? (
+                          <span className="px-2 py-0.5 rounded-md bg-white/10 text-zinc-200 text-[11px] font-mono-tabular">
+                            Max {src.config.search.pagination.maxPages ?? 1} pages
                           </span>
                         ) : null}
                         <span className="text-[11px] text-zinc-500 font-mono-tabular">
@@ -1062,7 +1292,7 @@ export function ScraperDashboardView({
             onSubmit={handleRunSearch}
             className="rounded-2xl bg-[#181818] border border-white/10 p-4 sm:p-5 flex flex-col md:flex-row gap-3"
           >
-            <div className="md:w-64">
+            <div className="md:w-72">
               <label htmlFor="scraper-source-select" className="block text-[11px] text-zinc-400 mb-1">
                 Connector Source
               </label>
@@ -1075,11 +1305,16 @@ export function ScraperDashboardView({
                 {enabledSources.length === 0 ? (
                   <option value="">No enabled sources</option>
                 ) : (
-                  enabledSources.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
+                  <>
+                    <option value={ALL_ENABLED_SOURCES}>
+                      All Enabled Sources ({enabledSources.length} Multi-Source)
                     </option>
-                  ))
+                    {enabledSources.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
             </div>
@@ -1098,27 +1333,27 @@ export function ScraperDashboardView({
               />
             </div>
 
-            <div className="md:w-36">
+            <div className="md:w-40">
               <label htmlFor="scraper-search-pages" className="block text-[11px] text-zinc-400 mb-1">
-                Pages to Fetch
+                Page Limit (1–500)
               </label>
-              <select
+              <input
                 id="scraper-search-pages"
+                type="number"
+                min={1}
+                max={500}
                 value={searchMaxPages}
-                onChange={(e) => setSearchMaxPages(Number(e.target.value) || 1)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-lg bg-[#242424] border border-white/10 text-xs text-white focus:outline-none focus:border-[#1DB954]"
-              >
-                <option value={1}>1 Page</option>
-                <option value={2}>2 Pages</option>
-                <option value={3}>3 Pages</option>
-                <option value={5}>5 Pages</option>
-              </select>
+                onChange={(e) =>
+                  setSearchMaxPages(Math.max(1, Math.min(500, Number(e.target.value) || 1)))
+                }
+                className="w-full min-h-[42px] px-3 py-2 rounded-lg bg-[#242424] border border-white/10 text-xs font-mono-tabular text-white focus:outline-none focus:border-[#1DB954]"
+              />
             </div>
 
             <div className="flex items-end">
               <button
                 type="submit"
-                disabled={searching || !selectedSearchSourceId}
+                disabled={searching || scrapingPlaylists || !selectedSearchSourceId}
                 className="w-full md:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors disabled:opacity-50 whitespace-nowrap"
               >
                 {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
@@ -1126,6 +1361,74 @@ export function ScraperDashboardView({
               </button>
             </div>
           </form>
+
+          {/* All-Playlist Multi-Source Batch Scraper */}
+          <div className="rounded-2xl bg-[#181818] border border-[#1DB954]/25 p-4 sm:p-5 flex flex-col md:flex-row md:items-end justify-between gap-3">
+            <div className="flex-1 space-y-1">
+              <p className="text-xs font-bold text-[#1DB954] uppercase tracking-wider">
+                All-Playlist Download Link Finder &amp; Verifier
+              </p>
+              <p className="text-xs text-zinc-300">
+                Searches all playlist songs across every enabled connector, verifies each audio download link (HTTP 200/206, real audio file, robots.txt compliant), and syncs only verified playable links.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 shrink-0">
+              <div className="sm:w-64">
+                <label htmlFor="scraper-playlist-scope" className="block text-[11px] text-zinc-400 mb-1">
+                  Target Playlists
+                </label>
+                <select
+                  id="scraper-playlist-scope"
+                  value={selectedPlaylistScope}
+                  onChange={(e) => setSelectedPlaylistScope(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#242424] border border-white/10 text-xs text-white focus:outline-none focus:border-[#1DB954]"
+                >
+                  <option value="__ALL__">All Playlists ({playlists.length} playlists)</option>
+                  {playlists.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name} ({pl.songs.length} songs)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={scrapingPlaylists || searching || enabledSources.length === 0}
+                onClick={() => void handleScrapeAllPlaylistSongs()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1DB954]/20 hover:bg-[#1DB954]/30 border border-[#1DB954]/40 text-[#1DB954] text-xs font-bold transition-colors disabled:opacity-40 whitespace-nowrap"
+              >
+                {scrapingPlaylists ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
+                <span>{scrapingPlaylists ? 'Finding & Verifying...' : 'Find & Verify All Playlists'}</span>
+              </button>
+            </div>
+          </div>
+
+          {multiSourceReports.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {queriesSearchedCount !== null ? (
+                <span className="px-2.5 py-1 rounded-full bg-white/10 text-[11px] text-zinc-200 font-mono-tabular">
+                  {queriesSearchedCount} song {queriesSearchedCount === 1 ? 'query' : 'queries'} searched
+                </span>
+              ) : null}
+              {multiSourceReports.map((rep) => (
+                <span
+                  key={rep.id}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-mono-tabular border ${
+                    rep.ok
+                      ? 'bg-[#1DB954]/15 border-[#1DB954]/30 text-[#1DB954]'
+                      : 'bg-amber-950/40 border-amber-500/30 text-amber-300'
+                  }`}
+                >
+                  {rep.name}: {rep.ok ? `${rep.extractedCount} found · ${rep.matchedCount} matched` : rep.error || 'Failed'}
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           {searchDiagnostic ? (
             <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
@@ -1141,6 +1444,29 @@ export function ScraperDashboardView({
                   Extracted Normalized Metadata ({extractedResults.length})
                 </h2>
                 <div className="flex flex-wrap items-center gap-2">
+                  {verificationSummary && verificationSummary.foundLinks > 0 ? (
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-300 font-mono-tabular">
+                      {verificationSummary.verifiedLinks}/{verificationSummary.foundLinks} links verified
+                      {verificationSummary.robotsBlocked > 0
+                        ? ` · ${verificationSummary.robotsBlocked} robots-blocked`
+                        : ''}
+                    </span>
+                  ) : null}
+                  {extractedResults.some((r) => Boolean(sanitizeHttpUrl(r.audioUrl))) ? (
+                    <button
+                      type="button"
+                      disabled={verifyingAllLinks}
+                      onClick={() => void handleVerifyExtractedLinks(extractedResults, true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white transition-colors disabled:opacity-40"
+                    >
+                      {verifyingAllLinks ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-[#1DB954]" />
+                      ) : (
+                        <ShieldCheck className="w-3 h-3 text-[#1DB954]" />
+                      )}
+                      <span>{verifyingAllLinks ? 'Verifying...' : 'Re-verify All Links'}</span>
+                    </button>
+                  ) : null}
                   <span className="px-2.5 py-1 rounded-full bg-[#1DB954]/15 border border-[#1DB954]/30 text-[11px] text-[#1DB954] font-mono-tabular">
                     {searchPagesFetched} {searchPagesFetched === 1 ? 'page' : 'pages'} fetched
                   </span>
@@ -1159,6 +1485,10 @@ export function ScraperDashboardView({
                     targetPlaylistByExtId[ext.id] || playlists[0]?.id || '';
                   const safeRef = sanitizeHttpUrl(ext.sourceReference);
                   const safeAudioUrl = sanitizeHttpUrl(ext.audioUrl);
+                  const isVerifyingOne = Boolean(verifyingExtractedIds[ext.id]);
+                  const vStatus = ext.audioVerifyStatus;
+                  const canPlayAudio =
+                    Boolean(safeAudioUrl) && (ext.audioVerified === true || vStatus === 'unverified' || !vStatus);
 
                   return (
                     <div
@@ -1172,15 +1502,54 @@ export function ScraperDashboardView({
                           className="w-16 h-16 rounded-lg shrink-0"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="font-display text-base font-bold text-white truncate">
                               {ext.title}
                             </p>
-                            {ext.audioFormat ? (
-                              <span className="px-2 py-0.5 rounded bg-[#1DB954]/20 text-[#1DB954] text-[10px] font-mono-tabular font-semibold shrink-0">
-                                {ext.audioFormat}
-                              </span>
-                            ) : null}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {ext.audioFormat ? (
+                                <span className="px-2 py-0.5 rounded bg-[#1DB954]/20 text-[#1DB954] text-[10px] font-mono-tabular font-semibold">
+                                  {ext.audioFormat}
+                                </span>
+                              ) : null}
+                              {safeAudioUrl ? (
+                                ext.audioVerified ? (
+                                  <span
+                                    title={ext.audioVerifyReason || 'Verified playable audio link'}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono-tabular font-semibold"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>
+                                      Verified{ext.audioFileSizeLabel ? ` · ${ext.audioFileSizeLabel}` : ''}
+                                    </span>
+                                  </span>
+                                ) : vStatus === 'robots_blocked' ? (
+                                  <span
+                                    title={ext.audioVerifyReason || 'Blocked by robots.txt'}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-mono-tabular font-semibold"
+                                  >
+                                    <AlertTriangle className="w-3 h-3" />
+                                    <span>Robots Blocked</span>
+                                  </span>
+                                ) : vStatus && vStatus !== 'unverified' ? (
+                                  <span
+                                    title={ext.audioVerifyReason || 'Link failed audio verification'}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/30 text-red-300 text-[10px] font-mono-tabular font-semibold"
+                                  >
+                                    <AlertTriangle className="w-3 h-3" />
+                                    <span>Invalid Link</span>
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded bg-white/10 text-zinc-300 text-[10px] font-mono-tabular">
+                                    Unverified
+                                  </span>
+                                )
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px] font-mono-tabular">
+                                  Metadata Only
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <p className="text-xs text-zinc-300 truncate mt-0.5">
                             {ext.artist ?? 'Artist: null'}
@@ -1202,6 +1571,21 @@ export function ScraperDashboardView({
                                 <ExternalLink className="w-3 h-3" />
                               </a>
                             ) : null}
+                            {safeAudioUrl ? (
+                              <button
+                                type="button"
+                                disabled={isVerifyingOne || verifyingAllLinks}
+                                onClick={() => void handleVerifyExtractedLinks([ext], false)}
+                                className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 disabled:opacity-40"
+                              >
+                                {isVerifyingOne ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <ShieldCheck className="w-3 h-3" />
+                                )}
+                                <span>{isVerifyingOne ? 'Verifying...' : 'Verify Link'}</span>
+                              </button>
+                            ) : null}
                             {safeRef ? (
                               <a
                                 href={safeRef}
@@ -1214,7 +1598,12 @@ export function ScraperDashboardView({
                               </a>
                             ) : null}
                           </div>
-                          {safeAudioUrl ? (
+                          {ext.audioVerifyReason && !ext.audioVerified && safeAudioUrl ? (
+                            <p className="mt-1.5 text-[11px] text-amber-300/90">
+                              {ext.audioVerifyReason}
+                            </p>
+                          ) : null}
+                          {canPlayAudio && safeAudioUrl ? (
                             <audio
                               controls
                               preload="none"
@@ -1493,7 +1882,7 @@ export function ScraperDashboardView({
     "method": "GET",
     "path": "/search",
     "queryParameter": "q",
-    "pagination": { "type": "page", "param": "page", "startPage": 1, "maxPages": 1 }
+    "pagination": { "type": "page", "param": "page", "startPage": 1, "maxPages": 500 }
   },
   "extraction": {
     "itemSelector": ".track-card",

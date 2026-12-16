@@ -14,7 +14,17 @@ import {
 import { createDatabase } from '../db/database';
 import { ScraperRepository } from '../db/scraperRepository';
 import { AdminAuthManager } from './adminAuth';
-import { scoreAudioCandidate } from './audioResolver';
+import {
+  clearAudioLinkVerifierCache,
+  detectAudioMagicBytes,
+  formatFileSizeBytes,
+  verifyAudioDownloadLink,
+} from './audioLinkVerifier';
+import {
+  clearAudioResolverCache,
+  resolveTamilSongAudioStream,
+  scoreAudioCandidate,
+} from './audioResolver';
 import { ScraperEngine, type OutboundFetcher } from './engine';
 import { extractAndNormalizeMetadata, inspectHtmlExtractionDiagnostics } from './extractor';
 import { syncActiveConnectorsToPlaylists } from './playlistConnectorSync';
@@ -406,12 +416,12 @@ test('6. Scraper REST API enforces admin auth, CRUD, test, search, match confirm
           results: [
             {
               trackName: 'Munbe Vaa',
-              previewUrl: 'https://audio-ssl.mzstatic.com/itunes-assets/munbe.m4a',
+              fullAudioUrl: 'https://full-tamil.example.org/tracks/munbe-vaa-320.mp3',
               artistName: 'Shreya Ghoshal',
               collectionName: 'Sillunu Oru Kaadhal',
               releaseDate: '2006-09-08T07:00:00Z',
-              artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/munbe.jpg',
-              trackViewUrl: 'https://music.apple.com/track/munbe',
+              artworkUrl100: 'https://full-tamil.example.org/covers/munbe.jpg',
+              trackViewUrl: 'https://full-tamil.example.org/track/munbe',
             },
           ],
         }),
@@ -466,14 +476,49 @@ test('6. Scraper REST API enforces admin auth, CRUD, test, search, match confirm
       Authorization: `Bearer ${token}`,
     };
 
-    // List seeded sources
+    // List seeded sources (IsaiMini enabled by default; iTunes 30s preview disabled by default)
     const listRes = await fetch(`${base}/api/scrapers`, { headers });
     assert.equal(listRes.status, 200);
-    const listData = (await listRes.json()) as { sources: Array<{ id: string }> };
-    assert.equal(listData.sources.length, 3);
+    const listData = (await listRes.json()) as {
+      sources: Array<{ id: string; enabled: boolean }>;
+    };
+    assert.equal(listData.sources.length, 4);
+    assert.equal(
+      listData.sources.find((s) => s.id === 'isaimini_mobile')?.enabled,
+      true
+    );
+    assert.equal(
+      listData.sources.find((s) => s.id === 'itunes_tamil_metadata')?.enabled,
+      false
+    );
+
+    // Add an enabled full-audio connector via API
+    const createRes = await fetch(`${base}/api/scrapers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        config: makeMockHtmlConfig({
+          id: 'custom_full_json',
+          name: 'Custom Full JSON Source',
+          mode: 'json',
+          baseUrl: 'https://full-tamil.example.org',
+          extraction: {
+            itemsPath: 'results',
+            title: 'trackName',
+            audioUrl: { selector: 'fullAudioUrl', transform: 'url' },
+            artist: 'artistName',
+            album: 'collectionName',
+            releaseYear: { selector: 'releaseDate', transform: 'year' },
+            artwork: { selector: 'artworkUrl100', transform: 'url' },
+            sourceReference: { selector: 'trackViewUrl', transform: 'url' },
+          },
+        }),
+      }),
+    });
+    assert.equal(createRes.status, 201);
 
     // Test source
-    const testRes = await fetch(`${base}/api/scrapers/itunes_tamil_metadata/test`, {
+    const testRes = await fetch(`${base}/api/scrapers/custom_full_json/test`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ query: 'Munbe Vaa' }),
@@ -484,7 +529,7 @@ test('6. Scraper REST API enforces admin auth, CRUD, test, search, match confirm
     assert.equal(testJson.result.extractedCount, 1);
 
     // Search source + match confirmation
-    const searchRes = await fetch(`${base}/api/scrapers/itunes_tamil_metadata/search`, {
+    const searchRes = await fetch(`${base}/api/scrapers/custom_full_json/search`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ query: 'Munbe Vaa', playlists: SAMPLE_PLAYLISTS }),
@@ -513,7 +558,7 @@ test('6. Scraper REST API enforces admin auth, CRUD, test, search, match confirm
     const statsJson = (await statsRes.json()) as { statistics: { totalConfirmedMatches: number } };
     assert.equal(statsJson.statistics.totalConfirmedMatches, 1);
 
-    const logsRes = await fetch(`${base}/api/scrapers/itunes_tamil_metadata/logs`, { headers });
+    const logsRes = await fetch(`${base}/api/scrapers/custom_full_json/logs`, { headers });
     assert.equal(logsRes.status, 200);
     const logsJson = (await logsRes.json()) as { logs: unknown[] };
     assert.ok(logsJson.logs.length >= 2);
@@ -523,7 +568,7 @@ test('6. Scraper REST API enforces admin auth, CRUD, test, search, match confirm
   }
 });
 
-test('7. Audio resolver scoring prioritizes exact original matches and rejects missing stream URLs', () => {
+test('7. Audio resolver scoring prioritizes exact original full-track matches and strictly rejects 30s trial previews', () => {
   const missingUrlScore = scoreAudioCandidate(
     {
       title: 'Munbe Vaa',
@@ -535,6 +580,18 @@ test('7. Audio resolver scoring prioritizes exact original matches and rejects m
     'Shreya Ghoshal'
   );
   assert.equal(missingUrlScore, -1);
+
+  const trialPreviewScore = scoreAudioCandidate(
+    {
+      title: 'Munbe Vaa',
+      artist: 'Shreya Ghoshal',
+      audioUrl: 'https://audio-ssl.mzstatic.com/itunes-assets/munbe-30s.m4a',
+      audioFormat: 'M4A',
+    },
+    'Munbe Vaa',
+    'Shreya Ghoshal'
+  );
+  assert.equal(trialPreviewScore, -1);
 
   const originalMp3Score = scoreAudioCandidate(
     {
@@ -596,6 +653,17 @@ test('8. syncActiveConnectorsToPlaylists loads songs, enriches playlists, and re
         ok: false,
         headers: new Headers({ 'cf-mitigated': 'challenge' }),
         text: async () => '<html>Cloudflare Challenge</html>',
+      };
+    }
+    if (url.endsWith('.mp3')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers({
+          'content-type': 'audio/mpeg',
+          'content-length': '5242880',
+        }),
+        text: async () => '',
       };
     }
     return {
@@ -883,6 +951,596 @@ test('11. HTML extractor handles nested <source>, data-audio, query-param MP3s, 
   );
   assert.match(strictAudioDiag ?? '', /Strict MP3 & Audio Files Only/i);
 });
+
+test('12. IsaiMini catalog connector respects robots.txt, crawls album detail pages, and syncs a dedicated playlist', async () => {
+  const db = createDatabase(':memory:');
+  const repo = new ScraperRepository(db);
+  repo.seedDefaultsIfEmpty();
+
+  const isaimini = repo.getSourceByIdOrSlug('isaimini_mobile');
+  assert.ok(isaimini, 'isaimini_mobile should be seeded by default');
+  assert.equal(isaimini.enabled, true);
+  assert.equal(isaimini.baseUrl, 'https://www.isaimini.mobile');
+  assert.equal(isaimini.config.search.pagination?.maxPages, 500);
+
+  const clampedCheck = validateScraperConfig({
+    ...isaimini.config,
+    search: {
+      ...isaimini.config.search,
+      pagination: { type: 'page', param: 'page', startPage: 1, maxPages: 999 },
+    },
+  });
+  assert.equal(clampedCheck.valid, true);
+  assert.equal(clampedCheck.config?.search.pagination?.maxPages, 500);
+
+  const configCheck = validateScraperConfig(isaimini.config);
+  assert.equal(configCheck.valid, true, configCheck.errors.join('; '));
+
+  const isaiminiRobots = `
+    User-agent: *
+    Disallow: /play/
+    Disallow: /download/
+    Disallow: /admin/
+    Disallow: /search.php?q=
+  `;
+  assert.equal(isPathAllowedByRobotsTxt(isaiminiRobots, '/tamil-songs-2026/'), true);
+  assert.equal(isPathAllowedByRobotsTxt(isaiminiRobots, '/jana-nayagan-2026-songs/'), true);
+  assert.equal(isPathAllowedByRobotsTxt(isaiminiRobots, '/search.php?q=Munbe'), false);
+  assert.equal(isPathAllowedByRobotsTxt(isaiminiRobots, '/play/hash/104814/1/'), false);
+  assert.equal(isPathAllowedByRobotsTxt(isaiminiRobots, '/download/hash/104814/1/'), false);
+
+  const itunes = repo.getSourceByIdOrSlug('itunes_tamil_metadata');
+  if (itunes) {
+    repo.upsertSource({ ...itunes.config, enabled: false });
+  }
+
+  const fetchedUrls: string[] = [];
+  const mockFetcher: OutboundFetcher = async (url) => {
+    fetchedUrls.push(url);
+    if (url.endsWith('/robots.txt')) {
+      return { status: 200, ok: true, headers: new Headers(), text: async () => isaiminiRobots };
+    }
+    if (url.includes('/tamil-songs-2026/')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: async () => `
+          <ul class="album-list">
+            <li class="album-item">
+              <div class="album-cover"><img src="/uploads/album-jpg/jana-nayagan-movie-poster.jpg" /></div>
+              <div class="album-details">
+                <h2 class="album-title"><a href="/jana-nayagan-2026-songs/">Jana Nayagan</a></h2>
+                <p class="album-musician">Anirudh Ravichander</p>
+              </div>
+            </li>
+            <li class="album-item">
+              <div class="album-details">
+                <h2 class="album-title"><a href="/download/blocked-link/">Should Skip Robots Disallow</a></h2>
+              </div>
+            </li>
+            <li class="album-item">
+              <div class="album-details">
+                <h2 class="album-title"><a href="https://evil.example.net/offsite/">Should Skip Offsite</a></h2>
+              </div>
+            </li>
+          </ul>
+        `,
+      };
+    }
+    if (url.includes('/jana-nayagan-2026-songs/')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: async () => `
+          <ol class="breadcrumb">
+            <li class="breadcrumb-item active"><span>Jana Nayagan</span></li>
+          </ol>
+          <div class="movie-info">
+            <img src="/uploads/album-jpg/jana-nayagan-movie-poster.jpg" />
+            <fieldset class="album-info">
+              <div class="details"><strong>Music Director:</strong> <span>Anirudh Ravichander</span></div>
+              <div class="details"><strong>Album Year:</strong> <a href="/tamil-songs-2026/"><span>2026</span></a></div>
+            </fieldset>
+          </div>
+          <div class="song-list" id="trackid-1">
+            <div class="songname">
+              <span class="track-number">1</span>
+              <h2><a href="/uravu-mp3-download/">Uravu</a></h2>
+            </div>
+            <div class="downloadinfo">
+              <button class="playbutton" data-title="Uravu" data-artist="Anirudh Ravichander, Madhushree" data-album="Jana Nayagan" data-art="/uploads/album-jpg/jana-nayagan-movie-poster.jpg">Play</button>
+            </div>
+          </div>
+          <div class="song-list" id="trackid-2">
+            <div class="songname">
+              <span class="track-number">2</span>
+              <h2><a href="/ulla-olicha-uyire-tamil-song-download/">Ulla Olicha Uyire</a></h2>
+            </div>
+            <div class="downloadinfo">
+              <button class="playbutton" data-title="Ulla Olicha Uyire" data-artist="Anirudh Ravichander, Vivek" data-album="Jana Nayagan" data-art="/uploads/album-jpg/jana-nayagan-movie-poster.jpg">Play</button>
+            </div>
+          </div>
+        `,
+      };
+    }
+    return { status: 404, ok: false, headers: new Headers(), text: async () => 'Not found' };
+  };
+
+  const engine = new ScraperEngine(repo, mockFetcher, { skipDnsCheck: true });
+
+  const testRes = await engine.testSource('isaimini_mobile', 'Jana Nayagan');
+  assert.equal(testRes.ok, true);
+  assert.equal(testRes.robotsAllowed, true);
+  assert.equal(testRes.extractedCount, 2);
+  assert.equal(testRes.sampleResults[0]!.title, 'Uravu');
+  assert.equal(testRes.sampleResults[0]!.musicDirector, 'Anirudh Ravichander');
+  assert.equal(testRes.sampleResults[0]!.releaseYear, 2026);
+  assert.equal(
+    testRes.sampleResults[0]!.artwork,
+    'https://www.isaimini.mobile/uploads/album-jpg/jana-nayagan-movie-poster.jpg'
+  );
+
+  assert.equal(fetchedUrls.some((u) => u.includes('/download/')), false);
+  assert.equal(fetchedUrls.some((u) => u.includes('evil.example.net')), false);
+
+  const syncRes = await syncActiveConnectorsToPlaylists(
+    { playlists: SAMPLE_PLAYLISTS, includeCatalogPlaylists: false },
+    { repo, engine }
+  );
+  // Even with maxPages=500, repeated catalog page 2 stops automatically instead of looping 500 times
+  const catalogFetches = fetchedUrls.filter((u) => u.includes('/tamil-songs-2026/'));
+  assert.ok(catalogFetches.length <= 4, `Expected early duplicate stop, got ${catalogFetches.length} fetches`);
+  assert.equal(syncRes.syncedPlaylists.length, 1);
+  assert.equal(syncRes.syncedPlaylists[0]!.id, 'connector-isaimini_mobile');
+  assert.equal(syncRes.syncedPlaylists[0]!.name, 'IsaiMini Tamil Songs (2026)');
+  assert.equal(syncRes.syncedPlaylists[0]!.songs.length, 2);
+  assert.equal(syncRes.syncedPlaylists[0]!.songs[0]!.title, 'Uravu');
+  assert.equal(syncRes.syncedPlaylists[0]!.songs[0]!.composer, 'Anirudh Ravichander');
+
+  db.close();
+});
+
+test('13. Multi-source scraper searches all playlist songs across multiple connectors without 30s trials', async () => {
+  clearAudioResolverCache();
+  const db = createDatabase(':memory:');
+  const repo = new ScraperRepository(db);
+  const auth = new AdminAuthManager(repo);
+
+  repo.upsertSource(
+    makeMockHtmlConfig({
+      id: 'source_alpha',
+      name: 'Source Alpha MP3',
+      enabled: true,
+      baseUrl: 'https://alpha-audio.example.org',
+      rateLimit: { requestsPerMinute: 60 },
+    })
+  );
+
+  repo.upsertSource(
+    makeMockHtmlConfig({
+      id: 'source_beta',
+      name: 'Source Beta MP3',
+      enabled: true,
+      baseUrl: 'https://beta-audio.example.org',
+      rateLimit: { requestsPerMinute: 60 },
+    })
+  );
+
+  const mockFetcher: OutboundFetcher = async (url) => {
+    if (url.endsWith('/robots.txt')) {
+      return { status: 200, ok: true, headers: new Headers(), text: async () => 'User-agent: *\nAllow: /' };
+    }
+    if (url.endsWith('.mp3')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers({
+          'content-type': 'audio/mpeg',
+          'content-length': '6291456',
+        }),
+        text: async () => '',
+      };
+    }
+    const parsed = new URL(url);
+    const q = (parsed.searchParams.get('q') || '').toLowerCase();
+
+    if (parsed.hostname === 'alpha-audio.example.org' && q.includes('munbe')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: async () => `
+          <div class="track-card">
+            <span class="song-title">Munbe Vaa</span>
+            <a class="audio-dl" href="/full/munbe-vaa-320.mp3">MP3</a>
+            <span class="singers">Shreya Ghoshal, Naresh Iyer</span>
+            <span class="album-name">Sillunu Oru Kaadhal</span>
+            <span class="composer">A.R. Rahman</span>
+            <span class="year">2006</span>
+          </div>
+        `,
+      };
+    }
+
+    if (parsed.hostname === 'beta-audio.example.org' && q.includes('uyire')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: async () => `
+          <div class="track-card">
+            <span class="song-title">Uyire Uyire</span>
+            <a class="audio-dl" href="https://audio-ssl.mzstatic.com/itunes-assets/uyire-30s.m4a">30s Preview Trap</a>
+            <span class="singers">Hariharan, K.S. Chithra</span>
+          </div>
+          <div class="track-card">
+            <span class="song-title">Uyire Uyire</span>
+            <a class="audio-dl" href="/full/uyire-full-320.mp3">Full MP3</a>
+            <span class="singers">Hariharan, K.S. Chithra</span>
+            <span class="album-name">Bombay</span>
+            <span class="composer">A.R. Rahman</span>
+            <span class="year">1995</span>
+          </div>
+        `,
+      };
+    }
+
+    return { status: 200, ok: true, headers: new Headers(), text: async () => '<div class="empty"></div>' };
+  };
+
+  const engine = new ScraperEngine(repo, mockFetcher, { skipDnsCheck: true });
+
+  // 1) Multi-source full-track audio resolver picks full MP3 from Source Beta & rejects 30s preview trap
+  const resolvedUyire = await resolveTamilSongAudioStream(
+    { title: 'Uyire Uyire', artist: 'Hariharan', album: 'Bombay' },
+    { repo, engine }
+  );
+  assert.equal(resolvedUyire.found, true);
+  assert.equal(resolvedUyire.verified, true);
+  assert.equal(resolvedUyire.isPreview, false);
+  assert.equal(resolvedUyire.streamUrl, 'https://beta-audio.example.org/full/uyire-full-320.mp3');
+  assert.ok(resolvedUyire.searchedSources.includes('Source Alpha MP3'));
+  assert.ok(resolvedUyire.searchedSources.includes('Source Beta MP3'));
+
+  // 2) Multi-source playlist sync searches ALL songs in SAMPLE_PLAYLISTS across BOTH connectors
+  const syncRes = await syncActiveConnectorsToPlaylists(
+    {
+      playlists: SAMPLE_PLAYLISTS,
+      includeCatalogPlaylists: false,
+      maxQueries: 20,
+    },
+    { repo, engine }
+  );
+  assert.equal(syncRes.enabledCount, 2);
+  assert.ok(syncRes.searchedQueriesCount >= 2);
+  assert.ok(syncRes.verifiedLinksCount >= 2);
+  const matchedSongIds = new Set(syncRes.matchedUpdates.map((m) => m.songId));
+  assert.ok(matchedSongIds.has('sp-munbe'), 'Should match Munbe Vaa from Source Alpha');
+  assert.ok(matchedSongIds.has('sp-uyire'), 'Should match Uyire Uyire from Source Beta');
+  assert.equal(
+    syncRes.matchedUpdates.some((m) => m.streamUrl.includes('mzstatic.com')),
+    false,
+    'Must never attach 30s Apple iTunes trial streams'
+  );
+
+  // 3) POST /api/scrapers/search-all searches all playlists across both sources
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api',
+    createScraperRouter({
+      repo,
+      engine,
+      auth,
+      rateLimiter: (_req, _res, next) => next(),
+      includeCatalogPlaylists: false,
+    })
+  );
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const setupRes = await fetch(`${base}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'multi-source-123' }),
+    });
+    const { token } = (await setupRes.json()) as { token: string };
+    const searchAllRes = await fetch(`${base}/api/scrapers/search-all`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        scrapeAllPlaylists: true,
+        playlists: SAMPLE_PLAYLISTS,
+      }),
+    });
+    assert.equal(searchAllRes.status, 200);
+    const searchAllData = (await searchAllRes.json()) as {
+      multiSource: boolean;
+      sourcesSearched: number;
+      queriesSearched: number;
+      verificationSummary: { foundLinks: number; verifiedLinks: number };
+      results: Array<{ title: string; audioVerified?: boolean }>;
+      matches: Array<{ songId: string }>;
+      sourceReports: Array<{ id: string; ok: boolean }>;
+    };
+    assert.equal(searchAllData.multiSource, true);
+    assert.equal(searchAllData.sourcesSearched, 2);
+    assert.equal(searchAllData.queriesSearched, 2);
+    assert.equal(searchAllData.sourceReports.length, 2);
+    assert.ok(searchAllData.verificationSummary.verifiedLinks >= 2);
+    assert.ok(searchAllData.matches.some((m) => m.songId === 'sp-munbe'));
+    assert.ok(searchAllData.matches.some((m) => m.songId === 'sp-uyire'));
+  } finally {
+    server.close();
+    db.close();
+  }
+});
+
+test('14. Audio link verifier finds download links, validates HEAD/Range audio, blocks HTML/SSRF/robots, and syncs only verified links', async () => {
+  clearAudioLinkVerifierCache();
+  clearAudioResolverCache();
+
+  // Unit checks for file size formatting & audio magic bytes
+  assert.equal(formatFileSizeBytes(5242880), '5.0 MB');
+  assert.equal(formatFileSizeBytes(65536), '64 KB');
+  assert.equal(detectAudioMagicBytes(new Uint8Array([0x49, 0x44, 0x33, 0x03])), 'MP3');
+  assert.equal(detectAudioMagicBytes(new Uint8Array([0x66, 0x4c, 0x61, 0x43])), 'FLAC');
+  assert.equal(detectAudioMagicBytes(new Uint8Array([0x3c, 0x68, 0x74, 0x6d])), null);
+
+  const mockVerifierFetcher: OutboundFetcher = async (url, init) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (url.endsWith('/robots.txt')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: async () => 'User-agent: *\nDisallow: /restricted-download/\n',
+      };
+    }
+    if (url.endsWith('/good-head.mp3')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers({
+          'content-type': 'audio/mpeg',
+          'content-length': '7340032',
+        }),
+        text: async () => '',
+      };
+    }
+    if (url.endsWith('/range-only.mp3')) {
+      if (method === 'HEAD') {
+        return { status: 405, ok: false, headers: new Headers(), text: async () => '' };
+      }
+      const id3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00]);
+      return {
+        status: 206,
+        ok: true,
+        headers: new Headers({
+          'content-type': 'application/octet-stream',
+          'content-range': 'bytes 0-1023/4194304',
+        }),
+        text: async () => 'ID3',
+        arrayBuffer: async () => id3Bytes.buffer,
+      };
+    }
+    if (url.endsWith('/fake-html.mp3')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers({
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': '18000',
+        }),
+        text: async () => '<!DOCTYPE html><html><body>Download Expired</body></html>',
+      };
+    }
+    if (url.endsWith('/ssrf-redirect.mp3')) {
+      return {
+        status: 302,
+        ok: false,
+        headers: new Headers({ location: 'http://127.0.0.1/internal.mp3' }),
+        text: async () => '',
+      };
+    }
+    if (url.includes('/search')) {
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: async () => `
+          <div class="track-card">
+            <span class="song-title">Munbe Vaa</span>
+            <button data-download="/good-head.mp3">Download MP3</button>
+            <span class="singers">Shreya Ghoshal, Naresh Iyer</span>
+            <span class="album-name">Sillunu Oru Kaadhal</span>
+            <span class="composer">A.R. Rahman</span>
+            <span class="year">2006</span>
+          </div>
+          <div class="track-card">
+            <span class="song-title">Uyire Uyire</span>
+            <a download href="/fake-html.mp3">Broken Link</a>
+            <span class="singers">Hariharan, K.S. Chithra</span>
+            <span class="album-name">Bombay</span>
+            <span class="composer">A.R. Rahman</span>
+            <span class="year">1995</span>
+          </div>
+          <div class="track-card">
+            <span class="song-title">Robots Blocked Song</span>
+            <a download href="/restricted-download/blocked.mp3">Restricted</a>
+            <span class="singers">S.P.B.</span>
+          </div>
+        `,
+      };
+    }
+    return { status: 404, ok: false, headers: new Headers(), text: async () => 'Not Found' };
+  };
+
+  // Direct verifier checks
+  const okHead = await verifyAudioDownloadLink('https://verify-audio.example.org/good-head.mp3', {
+    fetcher: mockVerifierFetcher,
+    skipDnsCheck: true,
+  });
+  assert.equal(okHead.verified, true);
+  assert.equal(okHead.status, 'verified');
+  assert.equal(okHead.fileSizeLabel, '7.0 MB');
+  assert.equal(okHead.detectedFormat, 'MP3');
+
+  const okRange = await verifyAudioDownloadLink('https://verify-audio.example.org/range-only.mp3', {
+    fetcher: mockVerifierFetcher,
+    skipDnsCheck: true,
+  });
+  assert.equal(okRange.verified, true);
+  assert.equal(okRange.status, 'verified');
+  assert.equal(okRange.fileSizeLabel, '4.0 MB');
+  assert.equal(okRange.detectedFormat, 'MP3');
+
+  const badHtml = await verifyAudioDownloadLink('https://verify-audio.example.org/fake-html.mp3', {
+    fetcher: mockVerifierFetcher,
+    skipDnsCheck: true,
+  });
+  assert.equal(badHtml.verified, false);
+  assert.equal(badHtml.status, 'invalid_content');
+
+  const badSsrf = await verifyAudioDownloadLink(
+    'https://verify-audio.example.org/ssrf-redirect.mp3',
+    { fetcher: mockVerifierFetcher, skipDnsCheck: true }
+  );
+  assert.equal(badSsrf.verified, false);
+  assert.equal(badSsrf.status, 'unsafe_url');
+
+  const badRobots = await verifyAudioDownloadLink(
+    'https://verify-audio.example.org/restricted-download/blocked.mp3',
+    { fetcher: mockVerifierFetcher, skipDnsCheck: true, respectRobotsTxt: true }
+  );
+  assert.equal(badRobots.verified, false);
+  assert.equal(badRobots.status, 'robots_blocked');
+
+  // Verify-before-sync end-to-end check
+  const db = createDatabase(':memory:');
+  const repo = new ScraperRepository(db);
+  const auth = new AdminAuthManager(repo);
+  repo.upsertSource(
+    makeMockHtmlConfig({
+      id: 'verify_sync_source',
+      name: 'Verify Sync Source',
+      enabled: true,
+      baseUrl: 'https://verify-audio.example.org',
+      extraction: {
+        itemSelector: '.track-card',
+        title: '.song-title',
+        audioUrl: { selector: '[data-download], a[download]', transform: 'url' },
+        artist: '.singers',
+        album: '.album-name',
+        musicDirector: '.composer',
+        releaseYear: { selector: '.year', transform: 'year' },
+      },
+      rateLimit: { requestsPerMinute: 60 },
+    })
+  );
+
+  const engine = new ScraperEngine(repo, mockVerifierFetcher, { skipDnsCheck: true });
+  const syncRes = await syncActiveConnectorsToPlaylists(
+    {
+      playlists: SAMPLE_PLAYLISTS,
+      queries: ['Munbe Vaa'],
+      includeCatalogPlaylists: false,
+    },
+    { repo, engine }
+  );
+
+  assert.equal(syncRes.foundLinksCount, 3);
+  assert.equal(syncRes.verifiedLinksCount, 1);
+  assert.equal(syncRes.rejectedLinksCount, 2);
+  assert.equal(syncRes.robotsBlockedCount, 1);
+
+  const munbeSong = syncRes.loadedSongs.find((s) => s.title === 'Munbe Vaa');
+  const uyireSong = syncRes.loadedSongs.find((s) => s.title === 'Uyire Uyire');
+  const blockedSong = syncRes.loadedSongs.find((s) => s.title === 'Robots Blocked Song');
+
+  assert.equal(munbeSong?.streamUrl, 'https://verify-audio.example.org/good-head.mp3');
+  assert.equal(munbeSong?.bitrateLabel, 'MP3 · 7.0 MB');
+  assert.equal(uyireSong?.streamUrl, '', 'Broken HTML link must NOT be synced as playable streamUrl');
+  assert.equal(blockedSong?.streamUrl, '', 'robots.txt blocked link must NOT be synced as streamUrl');
+
+  const munbeMatch = syncRes.matchedUpdates.find((m) => m.songId === 'sp-munbe');
+  const uyireMatch = syncRes.matchedUpdates.find((m) => m.songId === 'sp-uyire');
+  assert.equal(munbeMatch?.streamUrl, 'https://verify-audio.example.org/good-head.mp3');
+  assert.equal(munbeMatch?.audioVerified, true);
+  assert.equal(uyireMatch?.streamUrl ?? '', '');
+
+  // Test POST /api/scrapers/verify-links endpoint
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api',
+    createScraperRouter({
+      repo,
+      engine,
+      auth,
+      rateLimiter: (_req, _res, next) => next(),
+      includeCatalogPlaylists: false,
+    })
+  );
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const setupRes = await fetch(`${base}/api/admin/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'verify-pass-123' }),
+    });
+    const { token } = (await setupRes.json()) as { token: string };
+
+    // Unauthenticated verify-links rejected
+    const unauth = await fetch(`${base}/api/scrapers/verify-links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: ['https://verify-audio.example.org/good-head.mp3'] }),
+    });
+    assert.equal(unauth.status, 401);
+
+    const verifyRes = await fetch(`${base}/api/scrapers/verify-links`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        urls: [
+          'https://verify-audio.example.org/good-head.mp3',
+          'https://verify-audio.example.org/fake-html.mp3',
+          'https://verify-audio.example.org/restricted-download/blocked.mp3',
+        ],
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyData = (await verifyRes.json()) as {
+      summary: { total: number; verified: number; rejected: number; robotsBlocked: number };
+    };
+    assert.equal(verifyData.summary.total, 3);
+    assert.equal(verifyData.summary.verified, 1);
+    assert.equal(verifyData.summary.rejected, 2);
+    assert.equal(verifyData.summary.robotsBlocked, 1);
+  } finally {
+    server.close();
+    db.close();
+  }
+});
+
 
 
 

@@ -1,14 +1,115 @@
 import express, { type Request, type Response, type Router } from 'express';
 import type { Playlist } from '../../types/music';
+import type {
+  AudioLinkVerificationResult,
+  ExtractedMetadataRecord,
+} from '../../types/scraper';
+import { sanitizeHttpUrl } from '../../utils/tamilPlaylistEngine';
 import type { ScraperRepository } from '../db/scraperRepository';
 import { getAutoPlaylists } from '../tamilCatalog';
 import type { AdminAuthManager } from './adminAuth';
+import { verifyAudioDownloadLinksBatch } from './audioLinkVerifier';
 import type { ScraperEngine } from './engine';
-import { validateScraperConfig } from './security';
+import { MAX_SCRAPER_PAGES, validateScraperConfig } from './security';
 
 function sanitizeParam(raw: unknown, maxLen = 120): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+async function verifyAndEnrichExtractedRecords(
+  records: ExtractedMetadataRecord[],
+  deps: {
+    repo: ScraperRepository;
+    engine: ScraperEngine;
+    respectRobotsTxt?: boolean;
+    maxToVerify?: number;
+  }
+): Promise<{
+  records: ExtractedMetadataRecord[];
+  verificationSummary: {
+    foundLinks: number;
+    verifiedLinks: number;
+    rejectedLinks: number;
+    robotsBlocked: number;
+  };
+}> {
+  const maxToVerify = Math.min(30, Math.max(1, deps.maxToVerify ?? 20));
+  const uniqueUrls: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rec of records) {
+    const clean = sanitizeHttpUrl(rec.audioUrl);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      uniqueUrls.push(clean);
+      if (uniqueUrls.length >= maxToVerify) break;
+    }
+  }
+
+  if (uniqueUrls.length === 0) {
+    return {
+      records,
+      verificationSummary: {
+        foundLinks: 0,
+        verifiedLinks: 0,
+        rejectedLinks: 0,
+        robotsBlocked: 0,
+      },
+    };
+  }
+
+  const securityOpts = deps.engine.getSecurityOptions();
+  const verifiedMap = await verifyAudioDownloadLinksBatch(uniqueUrls, {
+    fetcher: deps.engine.getOutboundFetcher(),
+    respectRobotsTxt: deps.respectRobotsTxt !== false,
+    skipDnsCheck: securityOpts.skipDnsCheck,
+    allowHttp: securityOpts.allowHttp,
+    concurrency: 5,
+  });
+
+  for (const rec of records) {
+    const clean = sanitizeHttpUrl(rec.audioUrl);
+    if (!clean) continue;
+    const check = verifiedMap.get(clean);
+    if (!check) continue;
+
+    deps.repo.updateExtractedAudioVerification(rec.id, check);
+    rec.audioVerified = check.verified;
+    rec.audioVerifyStatus = check.status;
+    rec.audioVerifyReason = check.reason;
+    rec.audioContentType = check.contentType;
+    rec.audioFileSize = check.contentLength;
+    rec.audioFileSizeLabel = check.fileSizeLabel;
+    rec.audioCheckedAt = check.checkedAt;
+    if (check.detectedFormat) {
+      rec.audioFormat = check.detectedFormat;
+    }
+  }
+
+  let verifiedLinks = 0;
+  let rejectedLinks = 0;
+  let robotsBlocked = 0;
+  for (const vr of verifiedMap.values()) {
+    if (vr.verified) {
+      verifiedLinks += 1;
+    } else {
+      rejectedLinks += 1;
+      if (vr.status === 'robots_blocked') {
+        robotsBlocked += 1;
+      }
+    }
+  }
+
+  return {
+    records,
+    verificationSummary: {
+      foundLinks: verifiedMap.size,
+      verifiedLinks,
+      rejectedLinks,
+      robotsBlocked,
+    },
+  };
 }
 
 export function createScraperRouter(deps: {
@@ -174,6 +275,260 @@ export function createScraperRouter(deps: {
     return res.json({ result });
   });
 
+  router.post('/scrapers/verify-links', auth.requireAdmin, rateLimiter, async (req: Request, res: Response) => {
+    const rawUrls = Array.isArray(req.body?.urls)
+      ? (req.body.urls as unknown[])
+          .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+          .map((u) => u.trim())
+          .slice(0, 30)
+      : [];
+    const rawExtractedIds = Array.isArray(req.body?.extractedIds)
+      ? (req.body.extractedIds as unknown[])
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim())
+          .slice(0, 30)
+      : [];
+
+    if (rawUrls.length === 0 && rawExtractedIds.length === 0) {
+      return res.status(400).json({ error: 'Provide at least one URL or extractedIds array to verify.' });
+    }
+
+    const extractedRecords = rawExtractedIds.length > 0 ? repo.getExtractedByIds(rawExtractedIds) : [];
+    const urlsToCheck = new Set<string>(rawUrls);
+    for (const rec of extractedRecords) {
+      if (rec.audioUrl) urlsToCheck.add(rec.audioUrl.trim());
+    }
+
+    const respectRobotsTxt = req.body?.respectRobotsTxt !== false;
+    const forceRefresh = req.body?.forceRefresh === true;
+    const securityOpts = engine.getSecurityOptions();
+
+    const verifiedMap = await verifyAudioDownloadLinksBatch(Array.from(urlsToCheck).slice(0, 30), {
+      fetcher: engine.getOutboundFetcher(),
+      respectRobotsTxt,
+      forceRefresh,
+      skipDnsCheck: securityOpts.skipDnsCheck,
+      allowHttp: securityOpts.allowHttp,
+      concurrency: 5,
+    });
+
+    const updatedExtractedIds: string[] = [];
+    for (const rec of extractedRecords) {
+      if (!rec.audioUrl) continue;
+      const check = verifiedMap.get(rec.audioUrl.trim());
+      if (check) {
+        if (repo.updateExtractedAudioVerification(rec.id, check)) {
+          updatedExtractedIds.push(rec.id);
+        }
+      }
+    }
+
+    const results: Array<AudioLinkVerificationResult & { extractedId?: string }> = [];
+    const matchedRecordByUrl = new Map<string, string>();
+    for (const rec of extractedRecords) {
+      if (rec.audioUrl) matchedRecordByUrl.set(rec.audioUrl.trim(), rec.id);
+    }
+
+    let verified = 0;
+    let rejected = 0;
+    let robotsBlocked = 0;
+    for (const [u, vr] of verifiedMap.entries()) {
+      if (vr.verified) {
+        verified += 1;
+      } else {
+        rejected += 1;
+        if (vr.status === 'robots_blocked') robotsBlocked += 1;
+      }
+      const extractedId = matchedRecordByUrl.get(u);
+      results.push(extractedId ? { ...vr, extractedId } : vr);
+    }
+
+    return res.json({
+      results,
+      updatedExtractedIds,
+      summary: {
+        total: results.length,
+        verified,
+        rejected,
+        robotsBlocked,
+      },
+    });
+  });
+
+  router.post('/scrapers/search-all', auth.requireAdmin, rateLimiter, async (req: Request, res: Response) => {
+    const query = sanitizeParam(req.body?.query, 160);
+    const scrapeAllPlaylists = req.body?.scrapeAllPlaylists === true;
+    const playlistId = sanitizeParam(req.body?.playlistId, 100) || undefined;
+
+    if (!query && !scrapeAllPlaylists) {
+      return res.status(400).json({ error: 'Provide a search query or set scrapeAllPlaylists: true.' });
+    }
+
+    const enabledSources = repo
+      .listSources()
+      .filter((s) => s.enabled && s.id !== 'itunes_tamil_metadata');
+
+    if (enabledSources.length === 0) {
+      return res.status(409).json({ error: 'No enabled scraper connectors available. Enable at least one connector first.' });
+    }
+
+    const clientPlaylists = Array.isArray(req.body?.playlists)
+      ? (req.body.playlists as Playlist[]).slice(0, 40)
+      : [];
+
+    let combinedPlaylists = clientPlaylists;
+    if (includeCatalog) {
+      try {
+        const autoData = await getAutoPlaylists(false);
+        const seen = new Set(clientPlaylists.map((p) => p.id));
+        combinedPlaylists = [
+          ...clientPlaylists,
+          ...autoData.playlists.filter((p) => !seen.has(p.id)),
+        ];
+      } catch {
+        // Use client playlists alone if catalog pool is unavailable
+      }
+    }
+
+    const startPage =
+      typeof req.body?.startPage === 'number' && Number.isFinite(req.body.startPage)
+        ? Math.max(0, Math.round(req.body.startPage))
+        : undefined;
+    const maxPages =
+      typeof req.body?.maxPages === 'number' && Number.isFinite(req.body.maxPages)
+        ? Math.min(MAX_SCRAPER_PAGES, Math.max(1, Math.round(req.body.maxPages)))
+        : 1;
+
+    const queryList: string[] = [];
+    if (scrapeAllPlaylists) {
+      const seenQ = new Set<string>();
+      const targetPls = playlistId
+        ? combinedPlaylists.filter((p) => p.id === playlistId)
+        : combinedPlaylists;
+      const maxLen = Math.max(0, ...targetPls.map((p) => p.songs.length));
+      for (let idx = 0; idx < maxLen && queryList.length < 25; idx += 1) {
+        for (const pl of targetPls) {
+          const s = pl.songs[idx];
+          if (!s?.title) continue;
+          const clean = s.title.trim();
+          const key = clean.toLowerCase();
+          if (clean.length >= 2 && !seenQ.has(key)) {
+            seenQ.add(key);
+            queryList.push(clean);
+          }
+          if (queryList.length >= 25) break;
+        }
+      }
+    } else if (query) {
+      queryList.push(query);
+    }
+
+    if (queryList.length === 0) {
+      queryList.push('Tamil 2026');
+    }
+
+    const allResultsMap = new Map<string, Awaited<ReturnType<ScraperEngine['searchSource']>>['results'][number]>();
+    const allMatchesMap = new Map<string, Awaited<ReturnType<ScraperEngine['searchSource']>>['matches'][number]>();
+    const sourceReports: Array<{
+      id: string;
+      name: string;
+      ok: boolean;
+      extractedCount: number;
+      matchedCount: number;
+      pagesFetched: number;
+      error: string | null;
+    }> = [];
+    let totalPagesFetched = 0;
+
+    await Promise.all(
+      enabledSources.map(async (src) => {
+        const isCatalogSource = src.config.search?.queryParameter === '';
+        const queriesForSource = isCatalogSource ? [queryList[0]!] : queryList;
+        let srcExtracted = 0;
+        let srcMatched = 0;
+        let srcPages = 0;
+        let srcError: string | null = null;
+        let hadOk = false;
+
+        for (const q of queriesForSource) {
+          try {
+            const out = await engine.searchSource(src.id, q, combinedPlaylists, {
+              startPage,
+              maxPages: scrapeAllPlaylists && !isCatalogSource ? 1 : maxPages,
+            });
+            hadOk = true;
+            srcExtracted += out.results.length;
+            srcMatched += out.matches.length;
+            srcPages += out.pagesFetched;
+            totalPagesFetched += out.pagesFetched;
+
+            for (const r of out.results) {
+              const key = `${src.id}::${r.normalizedKey || r.id}`;
+              if (!allResultsMap.has(key)) {
+                allResultsMap.set(key, r);
+              }
+            }
+            for (const m of out.matches) {
+              const key = `${m.extractedId || ''}::${m.playlistId}::${m.songId}`;
+              if (!allMatchesMap.has(key)) {
+                allMatchesMap.set(key, m);
+              }
+            }
+          } catch (err) {
+            srcError = err instanceof Error ? err.message : 'Search failed.';
+            if (/HTTP 40[134]|robots\.txt|rate limit|not permitted|Blocked/i.test(srcError)) {
+              break;
+            }
+          }
+        }
+
+        sourceReports.push({
+          id: src.id,
+          name: src.name,
+          ok: hadOk,
+          extractedCount: srcExtracted,
+          matchedCount: srcMatched,
+          pagesFetched: srcPages,
+          error: hadOk ? null : srcError,
+        });
+      })
+    );
+
+    const shouldVerifyLinks = req.body?.verifyLinks !== false;
+    const mergedResults = Array.from(allResultsMap.values());
+    const { records: finalResults, verificationSummary } = shouldVerifyLinks
+      ? await verifyAndEnrichExtractedRecords(mergedResults, {
+          repo,
+          engine,
+          respectRobotsTxt: true,
+          maxToVerify: 25,
+        })
+      : {
+          records: mergedResults,
+          verificationSummary: {
+            foundLinks: 0,
+            verifiedLinks: 0,
+            rejectedLinks: 0,
+            robotsBlocked: 0,
+          },
+        };
+
+    return res.json({
+      multiSource: true,
+      queriesSearched: queryList.length,
+      sourcesSearched: enabledSources.length,
+      sourceReports,
+      verificationSummary,
+      cached: false,
+      results: finalResults,
+      matches: Array.from(allMatchesMap.values()),
+      pagesFetched: totalPagesFetched,
+      startPage: startPage ?? 1,
+      nextStartPage: null,
+      hasMorePages: false,
+    });
+  });
+
   router.post('/scrapers/:id/search', auth.requireAdmin, rateLimiter, async (req: Request, res: Response) => {
     const id = sanitizeParam(req.params.id, 80);
     const existing = repo.getSourceByIdOrSlug(id);
@@ -210,7 +565,7 @@ export function createScraperRouter(deps: {
         : undefined;
     const maxPages =
       typeof req.body?.maxPages === 'number' && Number.isFinite(req.body.maxPages)
-        ? Math.min(10, Math.max(1, Math.round(req.body.maxPages)))
+        ? Math.min(MAX_SCRAPER_PAGES, Math.max(1, Math.round(req.body.maxPages)))
         : undefined;
 
     try {
@@ -218,7 +573,22 @@ export function createScraperRouter(deps: {
         startPage,
         maxPages,
       });
-      return res.json(searchRes);
+      const shouldVerifyLinks = req.body?.verifyLinks !== false;
+      if (!shouldVerifyLinks) {
+        return res.json(searchRes);
+      }
+      const { records: verifiedResults, verificationSummary } =
+        await verifyAndEnrichExtractedRecords(searchRes.results, {
+          repo,
+          engine,
+          respectRobotsTxt: existing.config.respectRobotsTxt !== false,
+          maxToVerify: 20,
+        });
+      return res.json({
+        ...searchRes,
+        results: verifiedResults,
+        verificationSummary,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Search execution failed.';
       const status = msg.includes('rate limit') ? 429 : msg.includes('disabled') ? 409 : 422;

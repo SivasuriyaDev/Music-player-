@@ -34,6 +34,8 @@ export const DEFAULT_AUDIO_EXTENSIONS = [
   'opus',
 ] as const;
 
+export const MAX_SCRAPER_PAGES = 500;
+
 const VALID_AUDIO_EXTENSION_SET = new Set<string>(DEFAULT_AUDIO_EXTENSIONS);
 
 function checkStringSafety(value: string, fieldName: string): string | null {
@@ -170,7 +172,7 @@ export function validateScraperConfig(raw: unknown): {
     errors.push('search.path must be a relative path starting with "/".');
   }
   const queryParameter =
-    typeof searchObj.queryParameter === 'string' && searchObj.queryParameter.trim()
+    typeof searchObj.queryParameter === 'string'
       ? searchObj.queryParameter.trim()
       : 'q';
 
@@ -227,6 +229,49 @@ export function validateScraperConfig(raw: unknown): {
   ]) {
     const err = validateSelectorRule(extObj[field] as SelectorRule | undefined, `extraction.${field}`);
     if (err) errors.push(err);
+  }
+
+  let sanitizedDetailCrawl: ScraperConfig['extraction']['detailCrawl'];
+  if (extObj.detailCrawl !== undefined && extObj.detailCrawl !== null) {
+    if (typeof extObj.detailCrawl !== 'object' || Array.isArray(extObj.detailCrawl)) {
+      errors.push('extraction.detailCrawl must be an object.');
+    } else {
+      const dc = extObj.detailCrawl as Record<string, unknown>;
+      const linkSelector = typeof dc.linkSelector === 'string' ? dc.linkSelector.trim() : '';
+      const linkErr = validateSelectorRule(linkSelector, 'extraction.detailCrawl.linkSelector');
+      if (linkErr) errors.push(linkErr);
+
+      for (const pageField of [
+        'pageAlbumSelector',
+        'pageMovieSelector',
+        'pageMusicDirectorSelector',
+        'pageReleaseYearSelector',
+        'pageArtworkSelector',
+      ] as const) {
+        const pfErr = validateSelectorRule(
+          dc[pageField] as SelectorRule | undefined,
+          `extraction.detailCrawl.${pageField}`
+        );
+        if (pfErr) errors.push(pfErr);
+      }
+
+      const maxPages =
+        typeof dc.maxPages === 'number' && Number.isFinite(dc.maxPages)
+          ? Math.min(6, Math.max(1, Math.round(dc.maxPages)))
+          : 4;
+
+      if (!linkErr) {
+        sanitizedDetailCrawl = {
+          linkSelector,
+          maxPages,
+          pageAlbumSelector: dc.pageAlbumSelector as SelectorRule | undefined,
+          pageMovieSelector: dc.pageMovieSelector as SelectorRule | undefined,
+          pageMusicDirectorSelector: dc.pageMusicDirectorSelector as SelectorRule | undefined,
+          pageReleaseYearSelector: dc.pageReleaseYearSelector as SelectorRule | undefined,
+          pageArtworkSelector: dc.pageArtworkSelector as SelectorRule | undefined,
+        };
+      }
+    }
   }
 
   const timeoutMs =
@@ -298,7 +343,7 @@ export function validateScraperConfig(raw: unknown): {
               : 15,
           maxPages:
             typeof rawPag?.maxPages === 'number' && Number.isFinite(rawPag.maxPages)
-              ? Math.min(10, Math.max(1, Math.round(rawPag.maxPages)))
+              ? Math.min(MAX_SCRAPER_PAGES, Math.max(1, Math.round(rawPag.maxPages)))
               : 1,
           nextPageSelector:
             typeof rawPag?.nextPageSelector === 'string' && rawPag.nextPageSelector.trim()
@@ -348,6 +393,7 @@ export function validateScraperConfig(raw: unknown): {
       releaseYear: extObj.releaseYear as SelectorRule | undefined,
       artwork: extObj.artwork as SelectorRule | undefined,
       sourceReference: extObj.sourceReference as SelectorRule | undefined,
+      ...(sanitizedDetailCrawl ? { detailCrawl: sanitizedDetailCrawl } : {}),
     },
     timeoutMs,
     retry: { maxRetries, baseDelayMs },

@@ -43,6 +43,7 @@ import {
   classifyTamilMood,
   detectAudioQualityLabel,
   formatTotalPlaylistDuration,
+  isPreviewStreamUrl,
   mergeLocalAudioWithCatalog,
   sanitizeHttpUrl,
 } from './utils/tamilPlaylistEngine';
@@ -67,6 +68,18 @@ interface NavEntry {
 interface ManualAudioBinding {
   streamUrl: string;
   bitrateLabel: string;
+}
+
+function stripPreviewStream(song: Song): Song {
+  if (!song.streamUrl || !isPreviewStreamUrl(song.streamUrl)) {
+    return song;
+  }
+  return {
+    ...song,
+    streamUrl: '',
+    isPreview: false,
+    sourceLabel: song.sourceLabel?.includes('30s') ? 'Catalog Track' : song.sourceLabel,
+  };
 }
 
 function loadStoredJson<T>(key: string, fallback: T): T {
@@ -110,20 +123,29 @@ export default function App() {
   const [loadingDirectoryId, setLoadingDirectoryId] = useState<string | null>(null);
 
   const [customPlaylists, setCustomPlaylists] = useState<Playlist[]>(() =>
-    loadStoredJson<Playlist[]>(CUSTOM_PLAYLISTS_KEY, [])
+    loadStoredJson<Playlist[]>(CUSTOM_PLAYLISTS_KEY, []).map((pl) => ({
+      ...pl,
+      songs: Array.isArray(pl.songs) ? pl.songs.map(stripPreviewStream) : [],
+    }))
   );
   const [likedSongs, setLikedSongs] = useState<Song[]>(() =>
-    loadStoredJson<Song[]>(LIKED_SONGS_KEY, [])
+    loadStoredJson<Song[]>(LIKED_SONGS_KEY, []).map(stripPreviewStream)
   );
   const [recentlyPlayed, setRecentlyPlayed] = useState<Song[]>(() =>
-    loadStoredJson<Song[]>(RECENT_SONGS_KEY, [])
+    loadStoredJson<Song[]>(RECENT_SONGS_KEY, []).map(stripPreviewStream)
   );
   const [localSongs, setLocalSongs] = useState<Song[]>([]);
   const [manualBindings, setManualBindings] = useState<Record<string, ManualAudioBinding>>({});
   const [resolvedAudioBindings, setResolvedAudioBindings] = useState<
     Record<
       string,
-      { streamUrl: string; sourceLabel: string; bitrateLabel: string; imageUrl?: string }
+      {
+        streamUrl: string;
+        sourceLabel: string;
+        bitrateLabel: string;
+        imageUrl?: string;
+        isPreview?: boolean;
+      }
     >
   >({});
   const playSeqRef = useRef(0);
@@ -182,8 +204,9 @@ export default function App() {
             ...song,
             streamUrl: manual.streamUrl,
             sourceType: 'local-file',
-            sourceLabel: 'Local Audio',
+            sourceLabel: 'Local Full Track',
             bitrateLabel: manual.bitrateLabel,
+            isPreview: false,
           };
         }
         if (song.streamUrl) return song;
@@ -195,6 +218,7 @@ export default function App() {
           sourceType: 'custom-audio',
           sourceLabel: resolved.sourceLabel,
           bitrateLabel: resolved.bitrateLabel,
+          isPreview: resolved.isPreview ?? isPreviewStreamUrl(resolved.streamUrl),
           imageUrl: song.imageUrl || resolved.imageUrl || '',
         };
       });
@@ -564,28 +588,34 @@ export default function App() {
             album: song.album,
           }),
         });
-        if (!res.ok) return null;
+        if (!res.ok) return { binding: null, searchedSources: [] as string[] };
         const data = await readJsonSafe<{
           found?: boolean;
           streamUrl?: string | null;
           audioFormat?: string | null;
           sourceLabel?: string | null;
           artwork?: string | null;
+          isPreview?: boolean;
+          searchedSources?: string[];
         }>(res);
-        if (!data.found || !data.streamUrl) return null;
+        const searchedSources = Array.isArray(data.searchedSources) ? data.searchedSources : [];
+        if (!data.found || !data.streamUrl || isPreviewStreamUrl(data.streamUrl)) {
+          return { binding: null, searchedSources };
+        }
         const binding = {
           streamUrl: data.streamUrl,
-          sourceLabel: data.sourceLabel || 'Official Audio Stream',
-          bitrateLabel: data.audioFormat || 'AAC',
+          sourceLabel: data.sourceLabel || 'Scraper Full Track',
+          bitrateLabel: data.audioFormat || 'MP3',
           imageUrl: data.artwork || undefined,
+          isPreview: false,
         };
         setResolvedAudioBindings((prev) => ({
           ...prev,
           [song.id]: binding,
         }));
-        return binding;
+        return { binding, searchedSources };
       } catch {
-        return null;
+        return { binding: null, searchedSources: [] as string[] };
       }
     },
     []
@@ -616,7 +646,7 @@ export default function App() {
       setAudioError(null);
       recordRecentSong(song);
 
-      const binding = await fetchResolvedAudioForSong(song);
+      const { binding, searchedSources } = await fetchResolvedAudioForSong(song);
       if (playSeqRef.current !== seq) return;
 
       if (binding) {
@@ -626,20 +656,37 @@ export default function App() {
           sourceType: 'custom-audio',
           sourceLabel: binding.sourceLabel,
           bitrateLabel: binding.bitrateLabel,
+          isPreview: false,
           imageUrl: song.imageUrl || binding.imageUrl || '',
         };
         setCurrentSong(enriched);
         setIsPlaying(true);
+        showToast(`Playing full track from ${binding.sourceLabel}`);
         if (songQueue) {
           prefetchNextTrack(enriched, songQueue);
         }
         return;
       }
 
-      setAudioError('No direct audio preview found for this track — attach a local MP3 to play.');
-      showToast(`No audio stream found for "${song.title}". Attach a local MP3 to play.`);
+      const sourcesNote =
+        searchedSources.length > 0
+          ? `Searched ${searchedSources.join(', ')}.`
+          : 'Enable full-audio connectors in Scraper Studio.';
+      setAudioError(
+        `No full audio stream found across multi-source scrapers. ${sourcesNote}`
+      );
+      showToast(
+        `No full track found for "${song.title}" (${sourcesNote}) Attach a local MP3 or add another connector.`
+      );
     },
     [fetchResolvedAudioForSong, prefetchNextTrack, recordRecentSong, showToast]
+  );
+
+  const handleScrapeSongMultiSource = useCallback(
+    (song: Song) => {
+      void resolveAndPlaySong(song, resolvedQueue.length > 0 ? resolvedQueue : [song]);
+    },
+    [resolveAndPlaySong, resolvedQueue]
   );
 
   const handlePlaySong = useCallback(
@@ -939,14 +986,16 @@ export default function App() {
       const boundSong: Song = {
         ...bindToSong,
         streamUrl: firstAdded.streamUrl,
+        durationSec: firstAdded.durationSec > 35 ? firstAdded.durationSec : bindToSong.durationSec,
         sourceType: 'local-file',
-        sourceLabel: 'Local Audio',
+        sourceLabel: 'Local Full Track',
         bitrateLabel: firstAdded.bitrateLabel,
+        isPreview: false,
       };
       setCurrentSong(boundSong);
       setIsPlaying(true);
       recordRecentSong(boundSong);
-      showToast(`Playing "${boundSong.title}" (${firstAdded.bitrateLabel ?? 'Local Audio'})`);
+      showToast(`Playing full track "${boundSong.title}" (${firstAdded.bitrateLabel ?? 'Local Audio'})`);
       return;
     }
 
@@ -1044,7 +1093,11 @@ export default function App() {
 
   const handleConfirmMatchToPlaylist = useCallback(
     (extracted: ExtractedMetadataRecord, candidate: SongMatchCandidate) => {
-      const safeAudio = sanitizeHttpUrl(extracted.audioUrl);
+      const hasFailedVerification =
+        Boolean(extracted.audioVerifyStatus) &&
+        extracted.audioVerifyStatus !== 'verified' &&
+        extracted.audioVerifyStatus !== 'unverified';
+      const safeAudio = !hasFailedVerification ? sanitizeHttpUrl(extracted.audioUrl) : null;
       const enrichSong = (song: Song): Song => {
         if (song.id !== candidate.songId) return song;
         return {
@@ -1057,9 +1110,19 @@ export default function App() {
           sourceType:
             !song.streamUrl && safeAudio ? 'custom-audio' : song.sourceType,
           sourceLabel:
-            !song.streamUrl && safeAudio && extracted.audioFormat
-              ? `${extracted.source} (${extracted.audioFormat})`
+            !song.streamUrl && safeAudio
+              ? extracted.audioVerified
+                ? `${extracted.source} · Verified ${extracted.audioFormat || 'Audio'}`
+                : extracted.audioFormat
+                  ? `${extracted.source} (${extracted.audioFormat})`
+                  : extracted.source
               : song.sourceLabel,
+          bitrateLabel:
+            !song.bitrateLabel && safeAudio
+              ? [extracted.audioFormat || '', extracted.audioFileSizeLabel || '']
+                  .filter(Boolean)
+                  .join(' · ') || undefined
+              : song.bitrateLabel,
           movie: extracted.movie || song.movie,
           lyricist: extracted.lyricist || song.lyricist,
           sourceReference: extracted.sourceReference || song.sourceReference,
@@ -1080,14 +1143,22 @@ export default function App() {
             : pl
         )
       );
-      showToast(`Confirmed audio & metadata link for "${candidate.songTitle}"`);
+      showToast(
+        safeAudio
+          ? `Confirmed verified audio & metadata link for "${candidate.songTitle}"`
+          : `Confirmed metadata link for "${candidate.songTitle}" (unverified audio link skipped)`
+      );
     },
     [showToast]
   );
 
   const handleAddExtractedToPlaylist = useCallback(
     (extracted: ExtractedMetadataRecord, playlistId: string) => {
-      const safeAudio = sanitizeHttpUrl(extracted.audioUrl) || '';
+      const hasFailedVerification =
+        Boolean(extracted.audioVerifyStatus) &&
+        extracted.audioVerifyStatus !== 'verified' &&
+        extracted.audioVerifyStatus !== 'unverified';
+      const safeAudio = !hasFailedVerification ? sanitizeHttpUrl(extracted.audioUrl) || '' : '';
       const newSong: Song = {
         id: `ext_${extracted.id}`,
         title: extracted.title,
@@ -1107,9 +1178,17 @@ export default function App() {
         imageUrl: sanitizeHttpUrl(extracted.artwork) || '',
         streamUrl: safeAudio,
         sourceType: safeAudio ? 'custom-audio' : 'spotify-catalog',
-        sourceLabel: extracted.audioFormat
-          ? `${extracted.source} (${extracted.audioFormat})`
-          : extracted.source,
+        sourceLabel:
+          safeAudio && extracted.audioVerified
+            ? `${extracted.source} · Verified ${extracted.audioFormat || 'Audio'}`
+            : extracted.audioFormat
+              ? `${extracted.source} (${extracted.audioFormat})`
+              : extracted.source,
+        bitrateLabel: safeAudio
+          ? [extracted.audioFormat || '', extracted.audioFileSizeLabel || '']
+              .filter(Boolean)
+              .join(' · ') || undefined
+          : undefined,
         movie: extracted.movie ?? undefined,
         lyricist: extracted.lyricist ?? undefined,
         sourceReference: extracted.sourceReference ?? undefined,
@@ -1123,9 +1202,9 @@ export default function App() {
     async (targetPlaylistId?: string, silent = false) => {
       setSyncingConnectors(true);
       try {
-        const compactPlaylists = allPlaylists.slice(0, 20).map((pl) => ({
+        const compactPlaylists = allPlaylists.slice(0, 25).map((pl) => ({
           ...pl,
-          songs: pl.songs.slice(0, 60).map((s) => ({ ...s, streamUrl: '' })),
+          songs: pl.songs.slice(0, 80).map((s) => ({ ...s, streamUrl: '' })),
         }));
         const res = await fetch('/api/tamil/playlists/sync-connectors', {
           method: 'POST',
@@ -1133,19 +1212,29 @@ export default function App() {
           body: JSON.stringify({
             playlistId: targetPlaylistId,
             playlists: compactPlaylists,
+            maxQueries: silent ? 10 : 40,
           }),
         });
         if (!res.ok) {
-          throw new Error('Failed to sync active connectors.');
+          throw new Error('Failed to run multi-source playlist scraper.');
         }
         const data = await readJsonSafe<{
           enabledCount: number;
+          searchedQueriesCount?: number;
+          totalSongsScanned?: number;
+          foundLinksCount?: number;
+          verifiedLinksCount?: number;
+          rejectedLinksCount?: number;
+          robotsBlockedCount?: number;
           loadedSongs: Song[];
+          syncedPlaylists?: Playlist[];
           matchedUpdates: Array<{
             playlistId: string;
             songId: string;
             streamUrl: string;
             audioFormat: string | null;
+            audioVerified?: boolean;
+            audioFileSizeLabel?: string | null;
             sourceLabel: string;
             artwork: string | null;
             album: string | null;
@@ -1160,7 +1249,12 @@ export default function App() {
             name: string;
             ok: boolean;
             extractedCount: number;
+            foundLinksCount?: number;
+            verifiedLinksCount?: number;
+            rejectedLinksCount?: number;
+            robotsBlockedCount?: number;
             matchedCount: number;
+            queriesRun?: number;
             error: string | null;
           }>;
         }>(res);
@@ -1173,24 +1267,33 @@ export default function App() {
         }
 
         if (data.matchedUpdates.length > 0) {
+          const validUpdates = data.matchedUpdates.filter(
+            (u) => !u.streamUrl || (!isPreviewStreamUrl(u.streamUrl) && u.audioVerified !== false)
+          );
           const updateByKey = new Map(
-            data.matchedUpdates.map((u) => [`${u.playlistId}::${u.songId}`, u])
+            validUpdates.map((u) => [`${u.playlistId}::${u.songId}`, u])
           );
           const applyMatch = (pl: Playlist): Playlist => ({
             ...pl,
             songs: pl.songs.map((song) => {
               const u = updateByKey.get(`${pl.id}::${song.id}`);
               if (!u) return song;
+              const nextStreamUrl = song.streamUrl || u.streamUrl;
+              const addedStream = !song.streamUrl && Boolean(u.streamUrl);
+              const nextBitrate =
+                [u.audioFormat || '', u.audioFileSizeLabel || ''].filter(Boolean).join(' · ') ||
+                undefined;
               return {
                 ...song,
                 album: u.album || song.album,
                 composer: u.musicDirector || song.composer,
                 year: u.releaseYear ? String(u.releaseYear) : song.year,
                 imageUrl: song.imageUrl || u.artwork || '',
-                streamUrl: song.streamUrl || u.streamUrl,
-                sourceType: !song.streamUrl && u.streamUrl ? 'custom-audio' : song.sourceType,
-                sourceLabel: !song.streamUrl && u.streamUrl ? u.sourceLabel : song.sourceLabel,
-                bitrateLabel: song.bitrateLabel || u.audioFormat || undefined,
+                streamUrl: nextStreamUrl,
+                sourceType: addedStream ? 'custom-audio' : song.sourceType,
+                sourceLabel: addedStream ? u.sourceLabel : song.sourceLabel,
+                bitrateLabel: song.bitrateLabel || nextBitrate,
+                isPreview: false,
                 movie: u.movie || song.movie,
                 lyricist: u.lyricist || song.lyricist,
                 sourceReference: u.sourceReference || song.sourceReference,
@@ -1202,20 +1305,65 @@ export default function App() {
           setDirectoryPlaylists((prev) => prev.map(applyMatch));
           setResolvedAudioBindings((prev) => {
             const next = { ...prev };
-            for (const u of data.matchedUpdates) {
+            for (const u of validUpdates) {
+              if (!u.streamUrl) continue;
               next[u.songId] = {
                 streamUrl: u.streamUrl,
                 sourceLabel: u.sourceLabel,
-                bitrateLabel: u.audioFormat || 'AUDIO',
+                bitrateLabel:
+                  [u.audioFormat || 'MP3', u.audioFileSizeLabel || '']
+                    .filter(Boolean)
+                    .join(' · ') || 'MP3',
                 imageUrl: u.artwork || undefined,
+                isPreview: false,
               };
             }
             return next;
           });
         }
 
+        const syncedConnectorPlaylists = Array.isArray(data.syncedPlaylists)
+          ? data.syncedPlaylists
+          : [];
+        const syncedIds = new Set(syncedConnectorPlaylists.map((p) => p.id));
+
+        if (syncedConnectorPlaylists.length > 0) {
+          setCustomPlaylists((prev) => {
+            const existingById = new Map(prev.map((p) => [p.id, p]));
+            const updatedSynced = syncedConnectorPlaylists.map((incoming) => {
+              const existing = existingById.get(incoming.id);
+              const existingSongsById = new Map((existing?.songs ?? []).map((s) => [s.id, s]));
+              const refreshedSongs = incoming.songs.map((song) => {
+                const prevSong = existingSongsById.get(song.id);
+                if (
+                  prevSong?.streamUrl &&
+                  !isPreviewStreamUrl(prevSong.streamUrl) &&
+                  !song.streamUrl
+                ) {
+                  return {
+                    ...song,
+                    streamUrl: prevSong.streamUrl,
+                    sourceType: prevSong.sourceType,
+                    sourceLabel: prevSong.sourceLabel,
+                    bitrateLabel: prevSong.bitrateLabel,
+                    isPreview: false,
+                  };
+                }
+                return song;
+              });
+              return {
+                ...incoming,
+                coverUrl: incoming.coverUrl || existing?.coverUrl,
+                songs: refreshedSongs,
+                createdAt: existing?.createdAt ?? incoming.createdAt,
+              };
+            });
+            return [...updatedSynced, ...prev.filter((p) => !syncedIds.has(p.id))];
+          });
+        }
+
         if (data.loadedSongs.length > 0) {
-          if (targetPlaylistId) {
+          if (targetPlaylistId && !syncedIds.has(targetPlaylistId)) {
             const mergeIntoTarget = (pl: Playlist): Playlist => {
               if (pl.id !== targetPlaylistId) return pl;
               const existingKeys = new Set(
@@ -1228,7 +1376,7 @@ export default function App() {
             };
             setCustomPlaylists((prev) => prev.map(mergeIntoTarget));
             setAutoPlaylists((prev) => prev.map(mergeIntoTarget));
-          } else {
+          } else if (!targetPlaylistId && syncedConnectorPlaylists.length === 0) {
             const connectorPlaylistId = 'connector-loaded-songs';
             setCustomPlaylists((prev) => {
               const existing = prev.find((p) => p.id === connectorPlaylistId);
@@ -1243,12 +1391,12 @@ export default function App() {
                             (n.streamUrl && n.streamUrl === s.streamUrl)
                         )
                     ),
-                  ].slice(0, 60)
+                  ].slice(0, 120)
                 : data.loadedSongs;
               const updatedPl: Playlist = {
                 id: connectorPlaylistId,
-                name: 'Connector Loaded Songs',
-                description: 'Songs and audio streams loaded directly from your active Scraper Studio connector(s).',
+                name: 'Multi-Source Scraped Songs',
+                description: 'Full Tamil tracks discovered across all enabled Scraper Studio sources.',
                 accentColor: '#1DB954',
                 isAuto: false,
                 coverUrl: mergedSongs.find((s) => s.imageUrl)?.imageUrl,
@@ -1260,24 +1408,44 @@ export default function App() {
             if (!silent) {
               pushNav({ view: 'playlist', playlistId: connectorPlaylistId });
             }
+          } else if (!targetPlaylistId && !silent && syncedConnectorPlaylists[0]) {
+            pushNav({ view: 'playlist', playlistId: syncedConnectorPlaylists[0].id });
           }
         }
 
         if (!silent) {
           const failed = data.connectorReports.filter((r) => !r.ok && r.error);
-          if (data.loadedSongs.length > 0 || data.matchedUpdates.length > 0) {
+          const searchedQueries = data.searchedQueriesCount ?? 0;
+          const foundLinks = data.foundLinksCount ?? 0;
+          const verifiedLinks = data.verifiedLinksCount ?? 0;
+          const robotsBlocked = data.robotsBlockedCount ?? 0;
+          const verifySummary =
+            foundLinks > 0
+              ? `Found ${foundLinks} link(s), verified ${verifiedLinks} playable${
+                  robotsBlocked > 0 ? ` (${robotsBlocked} blocked by robots.txt)` : ''
+                }`
+              : '0 direct download links found (metadata synced)';
+
+          if (syncedConnectorPlaylists.length > 0) {
+            const primary = syncedConnectorPlaylists[0]!;
             showToast(
-              `Loaded ${data.loadedSongs.length} songs & linked ${data.matchedUpdates.length} playlist tracks.`
+              `${verifySummary} · Synced "${primary.name}" (${primary.songs.length} tracks) & ${data.matchedUpdates.length} playlist matches.`
+            );
+          } else if (data.loadedSongs.length > 0 || data.matchedUpdates.length > 0) {
+            showToast(
+              `${verifySummary} · Synced ${data.loadedSongs.length} songs & ${data.matchedUpdates.length} playlist matches.`
             );
           } else if (failed.length > 0) {
             showToast(`${failed[0]!.name}: ${failed[0]!.error}`);
           } else {
-            showToast('Active connector returned 0 playable audio tracks.');
+            showToast(
+              `Searched ${searchedQueries} playlist songs across ${data.enabledCount} source(s) — ${verifySummary}.`
+            );
           }
         }
       } catch (err) {
         if (!silent) {
-          showToast(err instanceof Error ? err.message : 'Unable to sync active connector.');
+          showToast(err instanceof Error ? err.message : 'Unable to run multi-source scraper.');
         }
       } finally {
         setSyncingConnectors(false);
@@ -1696,6 +1864,8 @@ export default function App() {
                 onOpenFullScreen={() => setFullScreenOpen(true)}
                 onBrowseHome={() => handleNavigate('home')}
                 onAttachLocalFile={handleRequestAttachLocalFile}
+                onScrapeSong={handleScrapeSongMultiSource}
+                onOpenScraperStudio={() => handleNavigate('scrapers')}
               />
             ) : null}
 
@@ -1834,6 +2004,8 @@ export default function App() {
           onToggleLike={handleToggleLike}
           onSelectArtist={handleSelectArtist}
           onAttachLocalFile={handleRequestAttachLocalFile}
+          onScrapeSong={handleScrapeSongMultiSource}
+          onOpenScraperStudio={() => handleNavigate('scrapers')}
         />
       </div>
 
@@ -1865,6 +2037,7 @@ export default function App() {
         onOpenPlayerPage={() => handleNavigate('player')}
         onSelectArtist={handleSelectArtist}
         onAttachLocalFile={handleRequestAttachLocalFile}
+        onScrapeSong={handleScrapeSongMultiSource}
       />
 
       {/* Spotify Android 5-Tab Bottom Navigation Bar */}
@@ -1918,6 +2091,7 @@ export default function App() {
         onToggleMute={handleToggleMute}
         onSelectArtist={handleSelectArtist}
         onAttachLocalFile={handleRequestAttachLocalFile}
+        onScrapeSong={handleScrapeSongMultiSource}
       />
 
       {/* Toast Notification */}

@@ -34,7 +34,7 @@ type EditorTab = 'form' | 'json';
 const ALL_AUDIO_FORMATS = ['mp3', 'm4a', 'aac', 'ogg', 'wav', 'flac', 'opus'] as const;
 
 const EXTRACTION_FIELDS: Array<{
-  key: Exclude<keyof ScraperExtractionConfig, 'itemSelector' | 'itemsPath'>;
+  key: Exclude<keyof ScraperExtractionConfig, 'itemSelector' | 'itemsPath' | 'detailCrawl'>;
   label: string;
   required?: boolean;
   placeholder: string;
@@ -765,11 +765,11 @@ export function ScraperConfigEditor({
                   </>
                 )}
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Max Pages (1–10)</label>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Max Pages (1–500)</label>
                   <input
                     type="number"
                     min={1}
-                    max={10}
+                    max={500}
                     value={draft.search?.pagination?.maxPages ?? 1}
                     onChange={(e) =>
                       applyDraft((prev) => ({
@@ -779,7 +779,7 @@ export function ScraperConfigEditor({
                           pagination: {
                             ...prev.search?.pagination,
                             type: paginationType,
-                            maxPages: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                            maxPages: Math.max(1, Math.min(500, Number(e.target.value) || 1)),
                           },
                         },
                       }))

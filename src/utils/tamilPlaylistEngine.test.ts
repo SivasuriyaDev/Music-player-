@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAutoPlaylist,
+  buildOfficialFullSongLinks,
   classifyTamilMood,
   cleanSpotifyTrackTitle,
   decodeHtmlEntities,
@@ -11,8 +12,10 @@ import {
   formatDuration,
   formatTotalPlaylistDuration,
   generateM3UPlaylist,
+  isPreviewStreamUrl,
   isPrivateOrLocalHost,
   isSafeExternalUrl,
+  isSongPreviewOnly,
   isStrictTamilSong,
   matchesEra,
   mergeLocalAudioWithCatalog,
@@ -244,8 +247,51 @@ test('mergeLocalAudioWithCatalog links matching local 320kbps files to catalog s
   const merged = mergeLocalAudioWithCatalog(catalog, localFiles);
   assert.equal(merged[0].streamUrl, 'blob:http://localhost:3000/vaseegara');
   assert.equal(merged[0].sourceType, 'local-file');
-  assert.equal(merged[0].sourceLabel, 'Local · 320 kbps');
+  assert.equal(merged[0].sourceLabel, 'Local Full · 320 kbps');
+  assert.equal(merged[0].isPreview, false);
   assert.equal(merged[1].streamUrl, '');
   assert.equal(merged[1].sourceType, 'spotify-catalog');
+});
+
+test('30s iTunes preview detection and automatic upgrade when a full local MP3 is attached', () => {
+  const previewUrl =
+    'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview221/v4/11/22/33/mzaf_123456.plus.aac.p.m4a';
+  assert.equal(isPreviewStreamUrl(previewUrl), true);
+  assert.equal(isPreviewStreamUrl('blob:http://localhost:3000/full-song'), false);
+  assert.equal(isPreviewStreamUrl('https://my-media.example.org/songs/munbe-vaa.mp3'), false);
+
+  const previewSong = makeSong({
+    id: 'sp-preview',
+    title: 'Munbe Vaa',
+    durationSec: 30,
+    streamUrl: previewUrl,
+    sourceType: 'custom-audio',
+    sourceLabel: '30s Preview (M4A)',
+    isPreview: true,
+  });
+  assert.equal(isSongPreviewOnly(previewSong), true);
+
+  const fullLocal = makeSong({
+    id: 'loc-full',
+    title: 'Munbe Vaa (320kbps)',
+    durationSec: 356,
+    streamUrl: 'blob:http://localhost:3000/munbe-vaa-full',
+    sourceType: 'local-file',
+    sourceLabel: 'Local · 320 kbps',
+    bitrateLabel: '320 kbps',
+    isPreview: false,
+  });
+
+  // Full local track MUST override existing 30s preview stream
+  const upgraded = mergeLocalAudioWithCatalog([previewSong], [fullLocal]);
+  assert.equal(upgraded[0].streamUrl, 'blob:http://localhost:3000/munbe-vaa-full');
+  assert.equal(upgraded[0].durationSec, 356);
+  assert.equal(upgraded[0].isPreview, false);
+  assert.equal(isSongPreviewOnly(upgraded[0]), false);
+
+  // Official full-song links are safe HTTPS links
+  const links = buildOfficialFullSongLinks(previewSong);
+  assert.ok(links.youtubeMusicUrl.startsWith('https://music.youtube.com/search?q='));
+  assert.ok(links.spotifyUrl.startsWith('https://open.spotify.com/'));
 });
 

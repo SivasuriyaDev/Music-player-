@@ -434,18 +434,64 @@ export function findMatchingLocalSong(song: Song, localSongs: Song[]): Song | nu
   return null;
 }
 
+export function isPreviewStreamUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed || trimmed.startsWith('blob:')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname;
+    if (
+      host === 'p.scdn.co' ||
+      host.endsWith('.mzstatic.com') ||
+      host === 'itunes.apple.com' ||
+      parsed.pathname.includes('/mzaf_')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isSongPreviewOnly(song: Song | null | undefined): boolean {
+  if (!song || !song.streamUrl) return false;
+  if (song.sourceType === 'local-file') return false;
+  if (song.isPreview === true) return true;
+  return isPreviewStreamUrl(song.streamUrl);
+}
+
+export function buildOfficialFullSongLinks(song: Song): {
+  youtubeMusicUrl: string;
+  spotifyUrl: string;
+} {
+  const cleanTitle = cleanSpotifyTrackTitle(song.title) || song.title;
+  const primaryArtist = song.artist.split(/,|&|\bfeat\.?/i)[0]?.trim() || song.composer || '';
+  const query = [cleanTitle, primaryArtist, 'Tamil song'].filter(Boolean).join(' ').trim();
+  const safeSpotify = sanitizeHttpUrl(song.spotifyUrl);
+
+  return {
+    youtubeMusicUrl: `https://music.youtube.com/search?q=${encodeURIComponent(query)}`,
+    spotifyUrl: safeSpotify || `https://open.spotify.com/search/${encodeURIComponent(query)}`,
+  };
+}
+
 export function mergeLocalAudioWithCatalog(catalogSongs: Song[], localSongs: Song[]): Song[] {
   if (localSongs.length === 0) return catalogSongs;
   return catalogSongs.map((song) => {
-    if (song.streamUrl) return song;
+    // Never overwrite an already-attached full-length stream, but ALWAYS upgrade 30s previews to full local files
+    if (song.streamUrl && !isSongPreviewOnly(song)) return song;
     const matched = findMatchingLocalSong(song, localSongs);
     if (!matched) return song;
     return {
       ...song,
       streamUrl: matched.streamUrl,
+      durationSec: matched.durationSec > 35 ? matched.durationSec : song.durationSec,
       sourceType: matched.sourceType,
-      sourceLabel: matched.bitrateLabel ? `Local · ${matched.bitrateLabel}` : 'Local File',
+      sourceLabel: matched.bitrateLabel ? `Local Full · ${matched.bitrateLabel}` : 'Local Full Track',
       bitrateLabel: matched.bitrateLabel,
+      isPreview: false,
     };
   });
 }

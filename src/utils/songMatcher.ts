@@ -1,5 +1,6 @@
 import type { Playlist, Song } from '../types/music';
 import type { MatchPriorityTier, NormalizedMetadata, SongMatchCandidate } from '../types/scraper';
+import { isPreviewStreamUrl } from './tamilPlaylistEngine';
 
 const TAMIL_INDEPENDENT_VOWELS: Record<string, string> = {
   '\u0B85': 'a',
@@ -137,14 +138,41 @@ export function buildMetadataDedupeKey(meta: NormalizedMetadata): string {
   return `${titleKey}::${artistKey || movieKey}`;
 }
 
+function audioPreferenceRank(item: NormalizedMetadata): number {
+  if (!item.audioUrl) return 0;
+  if (isPreviewStreamUrl(item.audioUrl)) return 1;
+  return item.audioFormat === 'FLAC' || item.audioFormat === 'WAV'
+    ? 4
+    : item.audioFormat === 'MP3'
+      ? 3
+      : 2;
+}
+
 export function deduplicateNormalizedMetadata(items: NormalizedMetadata[]): NormalizedMetadata[] {
-  const seen = new Set<string>();
+  const indexByKey = new Map<string, number>();
   const out: NormalizedMetadata[] = [];
   for (const item of items) {
     if (!item.title.trim()) continue;
     const key = buildMetadataDedupeKey(item);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const existing = out[existingIdx]!;
+      if (audioPreferenceRank(item) > audioPreferenceRank(existing)) {
+        out[existingIdx] = {
+          ...existing,
+          ...item,
+          album: item.album || existing.album,
+          movie: item.movie || existing.movie,
+          musicDirector: item.musicDirector || existing.musicDirector,
+          lyricist: item.lyricist || existing.lyricist,
+          releaseYear: item.releaseYear ?? existing.releaseYear,
+          artwork: item.artwork || existing.artwork,
+          sourceReference: item.sourceReference || existing.sourceReference,
+        };
+      }
+      continue;
+    }
+    indexByKey.set(key, out.length);
     out.push(item);
   }
   return out;

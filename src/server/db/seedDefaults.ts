@@ -2,11 +2,94 @@ import type { ScraperConfig } from '../../types/scraper';
 
 export const DEFAULT_SCRAPER_CONFIGS: ScraperConfig[] = [
   {
-    id: 'itunes_tamil_metadata',
-    name: 'iTunes Tamil Audio & Metadata (Official API)',
+    id: 'isaimini_mobile',
+    name: 'IsaiMini Tamil Songs (isaimini.mobile)',
     enabled: true,
     status: 'active',
-    version: '1.1.0',
+    version: '1.0.2',
+    baseUrl: 'https://www.isaimini.mobile',
+    mode: 'html',
+    strictAudioOnly: false,
+    audioFormats: ['mp3', 'm4a', 'aac', 'ogg', 'wav', 'flac', 'opus'],
+    headers: {
+      Accept: 'text/html,application/xhtml+xml',
+    },
+    search: {
+      method: 'GET',
+      path: '/tamil-songs-2026/',
+      queryParameter: '',
+      pagination: {
+        type: 'page',
+        param: 'page',
+        startPage: 1,
+        maxPages: 500,
+      },
+    },
+    extraction: {
+      itemSelector: '.song-list',
+      title: '.songname h2 a',
+      artist: {
+        selector: '.playbutton',
+        attr: 'data-artist',
+      },
+      album: {
+        selector: '.playbutton',
+        attr: 'data-album',
+      },
+      movie: {
+        selector: '.playbutton',
+        attr: 'data-album',
+      },
+      artwork: {
+        selector: '.playbutton',
+        attr: 'data-art',
+        transform: 'url',
+      },
+      sourceReference: {
+        selector: '.songname h2 a',
+        attr: 'href',
+        transform: 'url',
+      },
+      detailCrawl: {
+        linkSelector: 'li.album-item h2.album-title a',
+        maxPages: 5,
+        pageAlbumSelector: '.breadcrumb li.active span',
+        pageMovieSelector: '.breadcrumb li.active span',
+        pageMusicDirectorSelector: {
+          selector: '.album-info',
+          regex: 'Music Director:\\s*(.+?)\\s*(?:Language:|Album Year:|Download|$)',
+          transform: 'trim',
+        },
+        pageReleaseYearSelector: {
+          selector: '.album-info a[href*="tamil-songs-"]',
+          transform: 'year',
+        },
+        pageArtworkSelector: {
+          selector: '.movie-info img',
+          attr: 'src',
+          transform: 'url',
+        },
+      },
+    },
+    timeoutMs: 10000,
+    retry: {
+      maxRetries: 1,
+      baseDelayMs: 500,
+    },
+    cacheTtlMs: 300000,
+    rateLimit: {
+      requestsPerMinute: 20,
+    },
+    respectRobotsTxt: true,
+    notes:
+      'Connected to https://www.isaimini.mobile/ (Tamil 2026 catalog). Respects robots.txt by crawling public album & track pages only and syncing tracks directly into IsaiStream playlists.',
+  },
+  {
+    id: 'itunes_tamil_metadata',
+    name: 'iTunes Metadata (Disabled — 30s Trial Previews Only)',
+    enabled: false,
+    status: 'disabled',
+    version: '1.2.0',
     baseUrl: 'https://itunes.apple.com',
     mode: 'json',
     strictAudioOnly: true,

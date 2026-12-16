@@ -1,10 +1,10 @@
 import {
-  ExternalLink,
   HardDriveUpload,
   Heart,
   Minimize2,
   Pause,
   Play,
+  PlugZap,
   Repeat,
   Repeat1,
   Shuffle,
@@ -14,7 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { RepeatMode, Song } from '../types/music';
-import { formatDuration, sanitizeHttpUrl } from '../utils/tamilPlaylistEngine';
+import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 
 interface FullScreenPlayerProps {
@@ -40,6 +40,7 @@ interface FullScreenPlayerProps {
   onToggleMute: () => void;
   onSelectArtist: (artistName: string) => void;
   onAttachLocalFile: (song?: Song) => void;
+  onScrapeSong?: (song: Song) => void;
 }
 
 const BAR_HEIGHTS = [35, 70, 52, 88, 45, 95, 62, 78, 40, 84, 58, 92, 48, 76, 65, 90, 42, 74, 55, 82];
@@ -67,11 +68,11 @@ export function FullScreenPlayer({
   onToggleMute,
   onSelectArtist,
   onAttachLocalFile,
+  onScrapeSong,
 }: FullScreenPlayerProps) {
   if (!open || !song) return null;
 
   const hasAudio = Boolean(song.streamUrl);
-  const safeSpotifyUrl = sanitizeHttpUrl(song.spotifyUrl);
   const effectiveDuration = duration > 0 ? duration : song.durationSec || 0;
   const progressPct = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
@@ -184,25 +185,24 @@ export function FullScreenPlayer({
 
         {!hasAudio ? (
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            {onScrapeSong ? (
+              <button
+                type="button"
+                onClick={() => onScrapeSong(song)}
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors"
+              >
+                <PlugZap className="w-4 h-4" />
+                <span>Search Multi-Source Scrapers</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => onAttachLocalFile(song)}
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors"
+              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
             >
               <HardDriveUpload className="w-4 h-4" />
               <span>Attach Local 320kbps MP3</span>
             </button>
-            {safeSpotifyUrl ? (
-              <a
-                href={safeSpotifyUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
-              >
-                <span>Open in Spotify</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            ) : null}
           </div>
         ) : null}
       </div>

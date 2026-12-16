@@ -1,16 +1,20 @@
 import type { NormalizedMetadata } from '../../types/scraper';
 import { normalizeTransliteratedText } from '../../utils/songMatcher';
-import { cleanSpotifyTrackTitle } from '../../utils/tamilPlaylistEngine';
+import { cleanSpotifyTrackTitle, isPreviewStreamUrl } from '../../utils/tamilPlaylistEngine';
 import type { ScraperRepository } from '../db/scraperRepository';
+import { verifyAudioDownloadLink } from './audioLinkVerifier';
 import type { ScraperEngine } from './engine';
-import { sanitizeResolvedAudioUrl, sanitizeResolvedUrl } from './security';
 
 export interface ResolvedAudioResult {
   found: boolean;
+  verified?: boolean;
   streamUrl: string | null;
   audioFormat: string | null;
+  fileSizeLabel?: string | null;
   sourceLabel: string | null;
   artwork: string | null;
+  isPreview: boolean;
+  searchedSources: string[];
 }
 
 interface CacheEntry {
@@ -21,14 +25,11 @@ interface CacheEntry {
 const AUDIO_CACHE = new Map<string, CacheEntry>();
 const INFLIGHT_RESOLUTIONS = new Map<string, Promise<ResolvedAudioResult>>();
 const POSITIVE_TTL_MS = 30 * 60 * 1000;
-const NEGATIVE_TTL_MS = 3 * 60 * 1000;
+const NEGATIVE_TTL_MS = 60 * 1000;
 
-interface ItunesTrackItem {
-  trackName?: string;
-  artistName?: string;
-  collectionName?: string;
-  previewUrl?: string;
-  artworkUrl100?: string;
+export function clearAudioResolverCache(): void {
+  AUDIO_CACHE.clear();
+  INFLIGHT_RESOLUTIONS.clear();
 }
 
 function extractPrimaryArtist(artist?: string): string {
@@ -46,11 +47,14 @@ export function scoreAudioCandidate(
     artist: string | null;
     audioUrl: string | null;
     audioFormat: string | null;
+    audioVerified?: boolean;
   },
   targetTitle: string,
   targetArtist: string
 ): number {
   if (!candidate.audioUrl) return -1;
+  // Never pick 30-second trial preview streams
+  if (isPreviewStreamUrl(candidate.audioUrl)) return -1;
 
   const normTargetTitle = normalizeTransliteratedText(cleanSpotifyTrackTitle(targetTitle));
   const normCandTitle = normalizeTransliteratedText(cleanSpotifyTrackTitle(candidate.title));
@@ -102,65 +106,25 @@ export function scoreAudioCandidate(
     score -= 22;
   }
 
-  if (candidate.audioFormat === 'MP3') {
+  if (candidate.audioVerified) {
+    score += 12;
+  }
+
+  if (candidate.audioFormat === 'FLAC' || candidate.audioFormat === 'WAV') {
+    score += 8;
+  } else if (candidate.audioFormat === 'MP3') {
     score += 6;
   }
 
   return score;
 }
 
-async function queryOfficialItunesAudio(
-  query: string,
-  country: 'IN' | 'US' = 'IN'
-): Promise<NormalizedMetadata[]> {
-  const url = new URL('https://itunes.apple.com/search');
-  url.searchParams.set('term', query);
-  url.searchParams.set('media', 'music');
-  url.searchParams.set('entity', 'song');
-  url.searchParams.set('country', country);
-  url.searchParams.set('limit', '10');
-
-  const res = await fetch(url.toString(), {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(5500),
-  });
-  if (!res.ok) return [];
-
-  const rawText = (await res.text()).trim();
-  if (!rawText || rawText.startsWith('<')) return [];
-
-  let data: { results?: ItunesTrackItem[] };
-  try {
-    data = JSON.parse(rawText) as { results?: ItunesTrackItem[] };
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(data.results)) return [];
-
-  const items: NormalizedMetadata[] = [];
-  for (const row of data.results) {
-    if (!row.trackName || !row.previewUrl) continue;
-    const validAudio = sanitizeResolvedAudioUrl(row.previewUrl, 'https://itunes.apple.com');
-    if (!validAudio) continue;
-
-    items.push({
-      title: row.trackName,
-      audioUrl: validAudio.url,
-      audioFormat: validAudio.format,
-      artist: row.artistName ?? null,
-      album: row.collectionName ?? null,
-      movie: null,
-      musicDirector: null,
-      lyricist: null,
-      releaseYear: null,
-      artwork: sanitizeResolvedUrl(row.artworkUrl100 ?? null, 'https://itunes.apple.com'),
-      source: 'iTunes Tamil Audio API',
-      sourceReference: null,
-    });
-  }
-  return items;
-}
-
+/**
+ * Multi-source full-track audio resolver.
+ * Searches all enabled Scraper Studio connectors and previously scraped full-audio records,
+ * then verifies download links before returning a playable stream URL.
+ * Explicitly excludes 30-second trial/preview services (such as iTunes preview clips).
+ */
 export async function resolveTamilSongAudioStream(
   params: { title: string; artist?: string; album?: string },
   deps: { repo: ScraperRepository; engine: ScraperEngine }
@@ -170,16 +134,26 @@ export async function resolveTamilSongAudioStream(
   if (!cleanTitle) {
     return {
       found: false,
+      verified: false,
       streamUrl: null,
       audioFormat: null,
+      fileSizeLabel: null,
       sourceLabel: null,
       artwork: null,
+      isPreview: false,
+      searchedSources: [],
     };
   }
 
-  const cacheKey = `${normalizeTransliteratedText(cleanTitle)}::${normalizeTransliteratedText(
+  const enabledSources = deps.repo
+    .listSources()
+    .filter((s) => s.enabled && s.id !== 'itunes_tamil_metadata');
+
+  const sourceFingerprint = enabledSources.map((s) => s.id).sort().join(',');
+  const cacheKey = `${sourceFingerprint}::${normalizeTransliteratedText(cleanTitle)}::${normalizeTransliteratedText(
     primaryArtist
   )}`;
+
   const cached = AUDIO_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.result;
@@ -193,68 +167,97 @@ export async function resolveTamilSongAudioStream(
   const runResolution = async (): Promise<ResolvedAudioResult> => {
     const queryWithArtist = [cleanTitle, primaryArtist].filter(Boolean).join(' ');
     const candidates: NormalizedMetadata[] = [];
+    const searchedSources: string[] = [];
 
-    // 1. Check enabled custom audio-only connectors first (beyond iTunes)
-    const enabledSources = deps.repo
-      .listSources()
-      .filter((s) => s.enabled && s.id !== 'itunes_tamil_metadata');
+    // 1. Check previously scraped full-length audio records across all enabled connectors in SQLite
+    const storedCandidates = deps.repo
+      .findStoredAudioCandidates(cleanTitle, 30)
+      .filter((c) => c.audioUrl && !isPreviewStreamUrl(c.audioUrl));
+    candidates.push(...storedCandidates);
 
-    for (const src of enabledSources.slice(0, 2)) {
-      try {
-        const res = await deps.engine.searchSource(src.id, queryWithArtist);
-        for (const item of res.results) {
-          if (item.audioUrl) candidates.push(item);
+    // 2. Live multi-source search across all enabled Scraper Studio connectors that support audio/search
+    const liveSources = enabledSources.filter(
+      (s) => s.config.search?.queryParameter !== '' || Boolean(s.config.extraction?.audioUrl)
+    );
+
+    if (liveSources.length > 0) {
+      const settled = await Promise.allSettled(
+        liveSources.slice(0, 8).map(async (src) => {
+          searchedSources.push(src.name);
+          const res = await deps.engine.searchSource(src.id, queryWithArtist, [], { maxPages: 1 });
+          return res.results.filter((item) => item.audioUrl && !isPreviewStreamUrl(item.audioUrl));
+        })
+      );
+
+      for (const outcome of settled) {
+        if (outcome.status === 'fulfilled') {
+          candidates.push(...outcome.value);
         }
-      } catch {
-        // Continue to next source
+      }
+    } else {
+      for (const src of enabledSources) {
+        searchedSources.push(src.name);
       }
     }
 
-    // 2. Query official iTunes Audio API (IN store with artist, then title-only fallback)
-    if (candidates.length === 0) {
-      try {
-        const primaryHits = await queryOfficialItunesAudio(queryWithArtist, 'IN');
-        candidates.push(...primaryHits);
-      } catch {
-        // Ignore transient network errors
+    // Rank candidates by title/artist score and verify top unique download links
+    const ranked = candidates
+      .map((cand) => ({
+        cand,
+        score: scoreAudioCandidate(cand, cleanTitle, primaryArtist),
+      }))
+      .filter((entry) => entry.score >= 25 && Boolean(entry.cand.audioUrl))
+      .sort((a, b) => b.score - a.score);
+
+    const seenUrls = new Set<string>();
+    const verifierFetcher = deps.engine.getOutboundFetcher();
+    const securityOpts = deps.engine.getSecurityOptions();
+
+    let resolved: ResolvedAudioResult | null = null;
+    let verifiedAttempts = 0;
+
+    for (const entry of ranked) {
+      const url = entry.cand.audioUrl;
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      verifiedAttempts += 1;
+      if (verifiedAttempts > 5) break;
+
+      const check = await verifyAudioDownloadLink(url, {
+        fetcher: verifierFetcher,
+        respectRobotsTxt: true,
+        skipDnsCheck: securityOpts.skipDnsCheck,
+        allowHttp: securityOpts.allowHttp,
+      });
+
+      if (check.verified) {
+        const format = check.detectedFormat ?? entry.cand.audioFormat ?? 'MP3';
+        resolved = {
+          found: true,
+          verified: true,
+          streamUrl: check.finalUrl || url,
+          audioFormat: format,
+          fileSizeLabel: check.fileSizeLabel,
+          sourceLabel: `${entry.cand.source} · Verified ${format}`,
+          artwork: entry.cand.artwork,
+          isPreview: false,
+          searchedSources,
+        };
+        break;
       }
     }
 
-    if (candidates.length === 0 && primaryArtist) {
-      try {
-        const titleOnlyHits = await queryOfficialItunesAudio(cleanTitle, 'IN');
-        candidates.push(...titleOnlyHits);
-      } catch {
-        // Ignore transient network errors
-      }
-    }
-
-    let best: NormalizedMetadata | null = null;
-    let bestScore = -1;
-    for (const cand of candidates) {
-      const score = scoreAudioCandidate(cand, cleanTitle, primaryArtist);
-      if (score > bestScore) {
-        bestScore = score;
-        best = cand;
-      }
-    }
-
-    const result: ResolvedAudioResult =
-      best && best.audioUrl && bestScore >= 25
-        ? {
-            found: true,
-            streamUrl: best.audioUrl,
-            audioFormat: best.audioFormat ?? 'M4A',
-            sourceLabel: `${best.source}${best.audioFormat ? ` (${best.audioFormat})` : ''}`,
-            artwork: best.artwork,
-          }
-        : {
-            found: false,
-            streamUrl: null,
-            audioFormat: null,
-            sourceLabel: null,
-            artwork: null,
-          };
+    const result: ResolvedAudioResult = resolved ?? {
+      found: false,
+      verified: false,
+      streamUrl: null,
+      audioFormat: null,
+      fileSizeLabel: null,
+      sourceLabel: null,
+      artwork: null,
+      isPreview: false,
+      searchedSources,
+    };
 
     AUDIO_CACHE.set(cacheKey, {
       result,

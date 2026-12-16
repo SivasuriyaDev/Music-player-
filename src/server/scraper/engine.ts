@@ -14,10 +14,13 @@ import {
 import type { ScraperRepository } from '../db/scraperRepository';
 import {
   extractAndNormalizeMetadata,
+  extractDetailPageLinks,
   extractNextPageUrl,
+  extractPageLevelMetadata,
   inspectHtmlExtractionDiagnostics,
+  type PageMetadataDefaults,
 } from './extractor';
-import { assertSafeOutboundUrl, isPathAllowedByRobotsTxt } from './security';
+import { assertSafeOutboundUrl, isPathAllowedByRobotsTxt, MAX_SCRAPER_PAGES } from './security';
 
 export interface SearchExecutionOptions {
   startPage?: number;
@@ -32,6 +35,7 @@ export type OutboundFetcher = (
   ok: boolean;
   headers: { get(name: string): string | null };
   text(): Promise<string>;
+  arrayBuffer?: () => Promise<ArrayBuffer>;
 }>;
 
 interface CacheEntry {
@@ -73,6 +77,14 @@ export class ScraperEngine {
     private readonly fetcher: OutboundFetcher = (url, init) => fetch(url, init),
     private readonly options: { skipDnsCheck?: boolean; allowHttp?: boolean } = {}
   ) {}
+
+  getOutboundFetcher(): OutboundFetcher {
+    return this.fetcher;
+  }
+
+  getSecurityOptions(): { skipDnsCheck?: boolean; allowHttp?: boolean } {
+    return { ...this.options };
+  }
 
   private enqueueForSource<T>(sourceId: string, task: () => Promise<T>): Promise<T> {
     const prev = this.sourceQueues.get(sourceId) ?? Promise.resolve();
@@ -142,7 +154,11 @@ export class ScraperEngine {
       }
     }
 
-    targetUrl.searchParams.set(config.search.queryParameter || 'q', query);
+    if (config.search.queryParameter === undefined) {
+      targetUrl.searchParams.set('q', query);
+    } else if (config.search.queryParameter.trim().length > 0) {
+      targetUrl.searchParams.set(config.search.queryParameter.trim(), query);
+    }
     return { url: targetUrl.toString() };
   }
 
@@ -178,7 +194,10 @@ export class ScraperEngine {
     throw new Error('Exceeded maximum safe redirects.');
   }
 
-  private async checkRobotsCompliance(config: ScraperConfig, targetPath: string): Promise<boolean> {
+  private async checkRobotsCompliance(
+    config: ScraperConfig,
+    targetPathOrWithSearch: string
+  ): Promise<boolean> {
     if (!config.respectRobotsTxt) return true;
     const origin = new URL(config.baseUrl).origin;
     const cached = this.robotsCache.get(origin);
@@ -207,7 +226,80 @@ export class ScraperEngine {
     }
 
     if (!robotsText) return true;
-    return isPathAllowedByRobotsTxt(robotsText, targetPath);
+    return isPathAllowedByRobotsTxt(robotsText, targetPathOrWithSearch);
+  }
+
+  private async extractWithOptionalDetailCrawl(
+    bodyText: string,
+    config: ScraperConfig,
+    sourceUrl: string,
+    query: string,
+    maxDetailPagesOverride?: number
+  ): Promise<NormalizedMetadata[]> {
+    const direct = extractAndNormalizeMetadata(bodyText, config);
+    if (direct.length > 0 || config.mode !== 'html' || !config.extraction.detailCrawl) {
+      return direct;
+    }
+
+    const dc = config.extraction.detailCrawl;
+    const maxDetailPages = Math.min(
+      6,
+      Math.max(1, maxDetailPagesOverride ?? dc.maxPages ?? 4)
+    );
+    const linkCandidates = extractDetailPageLinks(bodyText, config, sourceUrl, query).slice(
+      0,
+      maxDetailPages
+    );
+
+    const collected: NormalizedMetadata[] = [];
+    for (const candidate of linkCandidates) {
+      try {
+        const parsedDetail = new URL(candidate.url);
+        const allowed = await this.checkRobotsCompliance(
+          config,
+          `${parsedDetail.pathname}${parsedDetail.search}`
+        );
+        if (!allowed) continue;
+
+        const { bodyText: detailHtml } = await this.executeWithRetry(config, candidate.url);
+        const pageMeta = extractPageLevelMetadata(detailHtml, config);
+        const mergedDefaults: PageMetadataDefaults = {
+          album: pageMeta.album ?? candidate.defaults.album ?? null,
+          movie: pageMeta.movie ?? candidate.defaults.movie ?? null,
+          musicDirector: pageMeta.musicDirector ?? candidate.defaults.musicDirector ?? null,
+          releaseYear: pageMeta.releaseYear ?? candidate.defaults.releaseYear ?? null,
+          artwork: pageMeta.artwork ?? candidate.defaults.artwork ?? null,
+        };
+        const tracks = extractAndNormalizeMetadata(detailHtml, config, mergedDefaults);
+        collected.push(...tracks);
+      } catch {
+        // Continue crawling remaining detail pages if a single album page fails
+      }
+    }
+
+    // If catalog connector has no server-side queryParameter, prioritize query-matching items
+    const cleanQuery = query.trim().toLowerCase();
+    if (
+      config.search.queryParameter === '' &&
+      cleanQuery &&
+      !/^tamil(\s+20\d{2})?$/i.test(cleanQuery) &&
+      collected.length > 0
+    ) {
+      const tokens = cleanQuery.split(/\s+/).filter((t) => t.length >= 2);
+      const scored = collected.map((item, idx) => {
+        const hay = `${item.title} ${item.artist ?? ''} ${item.album ?? ''} ${item.movie ?? ''} ${item.musicDirector ?? ''}`.toLowerCase();
+        let score = 0;
+        if (hay.includes(cleanQuery)) score += 100;
+        for (const t of tokens) {
+          if (hay.includes(t)) score += 20;
+        }
+        return { item, score, idx };
+      });
+      scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+      return scored.map((s) => s.item);
+    }
+
+    return collected;
   }
 
   private async executeWithRetry(
@@ -311,9 +403,12 @@ export class ScraperEngine {
       const parsedTarget = new URL(url);
       await assertSafeOutboundUrl(url, this.options);
 
-      const robotsAllowed = await this.checkRobotsCompliance(config, parsedTarget.pathname);
+      const robotsAllowed = await this.checkRobotsCompliance(
+        config,
+        `${parsedTarget.pathname}${parsedTarget.search}`
+      );
       if (!robotsAllowed) {
-        const msg = `Blocked by robots.txt policy for path "${parsedTarget.pathname}".`;
+        const msg = `Blocked by robots.txt policy for path "${parsedTarget.pathname}${parsedTarget.search}".`;
         const durationMs = Date.now() - started;
         this.repo.completeJob(job.id, { status: 'failed', resultCount: 0, durationMs, errorMessage: msg });
         this.repo.updateSourceHealth(source.id, {
@@ -341,7 +436,14 @@ export class ScraperEngine {
       }
 
       const { status, bodyText } = await this.executeWithRetry(config, url, body);
-      const normalized = deduplicateNormalizedMetadata(extractAndNormalizeMetadata(bodyText, config));
+      const rawExtracted = await this.extractWithOptionalDetailCrawl(
+        bodyText,
+        config,
+        url,
+        sampleQuery,
+        2
+      );
+      const normalized = deduplicateNormalizedMetadata(rawExtracted);
       const htmlDiagnostic =
         normalized.length === 0 ? inspectHtmlExtractionDiagnostics(bodyText, config) : null;
       const durationMs = Date.now() - started;
@@ -444,9 +546,12 @@ export class ScraperEngine {
     const rawPag = config.search.pagination;
     const requestedMaxPages =
       typeof searchOptions.maxPages === 'number' && Number.isFinite(searchOptions.maxPages)
-        ? Math.min(10, Math.max(1, Math.round(searchOptions.maxPages)))
+        ? Math.min(MAX_SCRAPER_PAGES, Math.max(1, Math.round(searchOptions.maxPages)))
         : undefined;
-    const effectiveMaxPages = Math.min(10, Math.max(1, requestedMaxPages ?? rawPag?.maxPages ?? 1));
+    const effectiveMaxPages = Math.min(
+      MAX_SCRAPER_PAGES,
+      Math.max(1, requestedMaxPages ?? rawPag?.maxPages ?? 1)
+    );
 
     const effectivePag: ScraperConfig['search']['pagination'] =
       rawPag && rawPag.type !== 'none'
@@ -537,11 +642,24 @@ export class ScraperEngine {
 
     const fetchPromise = this.enqueueForSource(source.id, async () => {
       const allExtracted: NormalizedMetadata[] = [];
+      const seenItemKeys = new Set<string>();
       const visitedUrls = new Set<string>();
       let nextFollowUrl: string | null = null;
       const pageSize = effectivePag.pageSize ?? 15;
+      const maxBatchDurationMs = effectiveMaxPages > 10 ? 45_000 : 120_000;
 
       for (let pageIdx = 0; pageIdx < effectiveMaxPages; pageIdx += 1) {
+        if (pageIdx > 0 && Date.now() - started >= maxBatchDurationMs) {
+          hasMorePages = true;
+          nextStartPage =
+            effectivePag.type === 'offset'
+              ? effectiveStart + pageIdx * pageSize
+              : effectivePag.type === 'page'
+                ? effectiveStart + pageIdx
+                : null;
+          break;
+        }
+
         try {
           this.enforceSourceThrottle(config);
         } catch (throttleErr) {
@@ -583,10 +701,15 @@ export class ScraperEngine {
         visitedUrls.add(targetUrl);
 
         const parsedTarget = new URL(targetUrl);
-        const robotsAllowed = await this.checkRobotsCompliance(config, parsedTarget.pathname);
+        const robotsAllowed = await this.checkRobotsCompliance(
+          config,
+          `${parsedTarget.pathname}${parsedTarget.search}`
+        );
         if (!robotsAllowed) {
           if (pageIdx === 0) {
-            throw new Error(`Blocked by robots.txt for "${parsedTarget.pathname}".`);
+            throw new Error(
+              `Blocked by robots.txt for "${parsedTarget.pathname}${parsedTarget.search}".`
+            );
           }
           hasMorePages = false;
           break;
@@ -594,11 +717,26 @@ export class ScraperEngine {
 
         const { bodyText } = await this.executeWithRetry(config, targetUrl, targetBody);
         lastBodyText = bodyText;
-        const extracted = extractAndNormalizeMetadata(bodyText, config);
+        const extracted = await this.extractWithOptionalDetailCrawl(
+          bodyText,
+          config,
+          targetUrl,
+          cleanQuery
+        );
         pagesFetched += 1;
+
+        let newUniqueCount = 0;
+        for (const item of extracted) {
+          const dedupeKey = buildMetadataDedupeKey(item);
+          if (!seenItemKeys.has(dedupeKey)) {
+            seenItemKeys.add(dedupeKey);
+            newUniqueCount += 1;
+          }
+        }
         allExtracted.push(...extracted);
 
-        if (extracted.length === 0) {
+        // Stop early when a page returns no results or only repeats items already seen
+        if (extracted.length === 0 || (pageIdx > 0 && newUniqueCount === 0)) {
           hasMorePages = false;
           break;
         }

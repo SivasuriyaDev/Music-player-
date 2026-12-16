@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  AudioLinkVerificationResult,
+  AudioVerifyStatus,
   ExtractedMetadataRecord,
   NormalizedMetadata,
   ScraperConfig,
@@ -11,6 +13,7 @@ import type {
   ScraperStatistics,
   SongMatchCandidate,
 } from '../../types/scraper';
+import { formatFileSizeBytes } from '../scraper/audioLinkVerifier';
 import { DEFAULT_SCRAPER_CONFIGS } from './seedDefaults';
 
 export class ScraperRepository {
@@ -24,6 +27,15 @@ export class ScraperRepository {
       for (const cfg of DEFAULT_SCRAPER_CONFIGS) {
         this.upsertSource(cfg);
       }
+      this.db
+        .prepare(
+          'INSERT OR IGNORE INTO schema_migrations (id, description, applied_at) VALUES (?, ?, ?)'
+        )
+        .run(
+          'seed_isaimini_mobile_v1',
+          'Seed built-in IsaiMini (https://www.isaimini.mobile/) Tamil catalog connector',
+          new Date().toISOString()
+        );
       return;
     }
 
@@ -36,6 +48,69 @@ export class ScraperRepository {
           enabled: existing.id === 'musicbrainz_tamil_metadata' ? false : existing.enabled,
         });
       }
+    }
+
+    // One-time seed of newly added IsaiMini connector into pre-existing databases
+    const isaiminiCfg = DEFAULT_SCRAPER_CONFIGS.find((c) => c.id === 'isaimini_mobile');
+    const seededMarker = this.db
+      .prepare('SELECT id FROM schema_migrations WHERE id = ?')
+      .get('seed_isaimini_mobile_v1') as { id: string } | undefined;
+    if (!seededMarker) {
+      if (isaiminiCfg && !this.getSourceByIdOrSlug(isaiminiCfg.id)) {
+        this.upsertSource(isaiminiCfg);
+      }
+      this.db
+        .prepare(
+          'INSERT OR IGNORE INTO schema_migrations (id, description, applied_at) VALUES (?, ?, ?)'
+        )
+        .run(
+          'seed_isaimini_mobile_v1',
+          'Seed built-in IsaiMini (https://www.isaimini.mobile/) Tamil catalog connector',
+          new Date().toISOString()
+        );
+    }
+
+    // Upgrade pre-existing IsaiMini connector to v1.0.2 (clean title selector + 500-page limit)
+    if (isaiminiCfg) {
+      const existingIsaimini = this.getSourceByIdOrSlug(isaiminiCfg.id);
+      const needsTitleFix =
+        existingIsaimini?.config.extraction?.title === '.songname h2 a, .songname span';
+      const needsPageLimitUpgrade =
+        (existingIsaimini?.version === '1.0.0' || existingIsaimini?.version === '1.0.1') &&
+        existingIsaimini.config.search?.pagination?.maxPages === 1;
+
+      if (existingIsaimini && (needsTitleFix || needsPageLimitUpgrade)) {
+        this.upsertSource({
+          ...isaiminiCfg,
+          enabled: existingIsaimini.enabled,
+          status: existingIsaimini.status,
+        });
+      }
+    }
+
+    // One-time disable of 30s iTunes trial preview connector in pre-existing databases
+    const trialDisabledMarker = this.db
+      .prepare('SELECT id FROM schema_migrations WHERE id = ?')
+      .get('disable_trial_itunes_v1') as { id: string } | undefined;
+    if (!trialDisabledMarker) {
+      const itunesCfg = DEFAULT_SCRAPER_CONFIGS.find((c) => c.id === 'itunes_tamil_metadata');
+      const existingItunes = this.getSourceByIdOrSlug('itunes_tamil_metadata');
+      if (itunesCfg && existingItunes) {
+        this.upsertSource({
+          ...itunesCfg,
+          enabled: false,
+          status: 'disabled',
+        });
+      }
+      this.db
+        .prepare(
+          'INSERT OR IGNORE INTO schema_migrations (id, description, applied_at) VALUES (?, ?, ?)'
+        )
+        .run(
+          'disable_trial_itunes_v1',
+          'Disable 30s iTunes trial preview connector by default',
+          new Date().toISOString()
+        );
     }
   }
 
@@ -412,8 +487,8 @@ export class ScraperRepository {
     const now = new Date().toISOString();
     const stmt = this.db.prepare(
       `INSERT INTO extracted_metadata
-       (id, source_id, job_id, query, title, audio_url, audio_format, artist, album, movie, music_director, lyricist, release_year, artwork, source_name, source_reference, normalized_key, raw_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, source_id, job_id, query, title, audio_url, audio_format, audio_verified, audio_verify_status, audio_verify_reason, audio_content_type, audio_file_size, audio_checked_at, artist, album, movie, music_director, lyricist, release_year, artwork, source_name, source_reference, normalized_key, raw_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     const saved: ExtractedMetadataRecord[] = [];
@@ -422,6 +497,9 @@ export class ScraperRepository {
       for (const entry of params.items) {
         const id = `ext_${crypto.randomUUID()}`;
         const n = entry.normalized;
+        const audioVerified = n.audioVerified === true;
+        const audioVerifyStatus: AudioVerifyStatus | null =
+          n.audioVerifyStatus ?? (n.audioUrl ? 'unverified' : null);
         stmt.run(
           id,
           params.sourceId,
@@ -430,6 +508,12 @@ export class ScraperRepository {
           n.title,
           n.audioUrl,
           n.audioFormat,
+          audioVerified ? 1 : 0,
+          audioVerifyStatus,
+          n.audioVerifyReason ?? null,
+          n.audioContentType ?? null,
+          n.audioFileSize ?? null,
+          n.audioCheckedAt ?? null,
           n.artist,
           n.album,
           n.movie,
@@ -445,6 +529,14 @@ export class ScraperRepository {
         );
         saved.push({
           ...n,
+          audioVerified,
+          audioVerifyStatus,
+          audioVerifyReason: n.audioVerifyReason ?? null,
+          audioContentType: n.audioContentType ?? null,
+          audioFileSize: n.audioFileSize ?? null,
+          audioFileSizeLabel:
+            n.audioFileSizeLabel ?? formatFileSizeBytes(n.audioFileSize ?? null),
+          audioCheckedAt: n.audioCheckedAt ?? null,
           id,
           sourceId: params.sourceId,
           jobId: params.jobId,
@@ -460,6 +552,179 @@ export class ScraperRepository {
     }
 
     return saved;
+  }
+
+  updateExtractedAudioVerification(
+    extractedId: string,
+    result: AudioLinkVerificationResult
+  ): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE extracted_metadata
+         SET audio_verified = ?,
+             audio_verify_status = ?,
+             audio_verify_reason = ?,
+             audio_content_type = ?,
+             audio_file_size = ?,
+             audio_checked_at = ?,
+             audio_format = COALESCE(?, audio_format)
+         WHERE id = ?`
+      )
+      .run(
+        result.verified ? 1 : 0,
+        result.status,
+        result.reason,
+        result.contentType,
+        result.contentLength,
+        result.checkedAt,
+        result.detectedFormat,
+        extractedId
+      );
+    return Number(res.changes) > 0;
+  }
+
+  getExtractedByIds(ids: string[]): ExtractedMetadataRecord[] {
+    const cleanIds = Array.from(
+      new Set(ids.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    ).slice(0, 50);
+    if (cleanIds.length === 0) return [];
+
+    const placeholders = cleanIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT id, source_id, job_id, query, title, audio_url, audio_format,
+                audio_verified, audio_verify_status, audio_verify_reason,
+                audio_content_type, audio_file_size, audio_checked_at,
+                artist, album, movie, music_director, lyricist, release_year,
+                artwork, source_name, source_reference, normalized_key, created_at
+         FROM extracted_metadata
+         WHERE id IN (${placeholders})`
+      )
+      .all(...cleanIds) as Array<{
+      id: string;
+      source_id: string;
+      job_id: string | null;
+      query: string;
+      title: string;
+      audio_url: string | null;
+      audio_format: string | null;
+      audio_verified: number;
+      audio_verify_status: AudioVerifyStatus | null;
+      audio_verify_reason: string | null;
+      audio_content_type: string | null;
+      audio_file_size: number | null;
+      audio_checked_at: string | null;
+      artist: string | null;
+      album: string | null;
+      movie: string | null;
+      music_director: string | null;
+      lyricist: string | null;
+      release_year: number | null;
+      artwork: string | null;
+      source_name: string;
+      source_reference: string | null;
+      normalized_key: string;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      sourceId: r.source_id,
+      jobId: r.job_id,
+      query: r.query,
+      title: r.title,
+      audioUrl: r.audio_url,
+      audioFormat: r.audio_format,
+      audioVerified: r.audio_verified === 1,
+      audioVerifyStatus: r.audio_verify_status,
+      audioVerifyReason: r.audio_verify_reason,
+      audioContentType: r.audio_content_type,
+      audioFileSize: r.audio_file_size,
+      audioFileSizeLabel: formatFileSizeBytes(r.audio_file_size),
+      audioCheckedAt: r.audio_checked_at,
+      artist: r.artist,
+      album: r.album,
+      movie: r.movie,
+      musicDirector: r.music_director,
+      lyricist: r.lyricist,
+      releaseYear: r.release_year,
+      artwork: r.artwork,
+      source: r.source_name,
+      sourceReference: r.source_reference,
+      normalizedKey: r.normalized_key,
+      createdAt: r.created_at,
+    }));
+  }
+
+  findStoredAudioCandidates(titleQuery: string, limit = 25): NormalizedMetadata[] {
+    const clean = titleQuery.trim().toLowerCase();
+    if (!clean) return [];
+    const tokens = clean
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+    const primaryToken = tokens[0] ?? clean;
+    const likePattern = `%${primaryToken}%`;
+
+    const rows = this.db
+      .prepare(
+        `SELECT e.title, e.audio_url, e.audio_format,
+                e.audio_verified, e.audio_verify_status, e.audio_verify_reason,
+                e.audio_content_type, e.audio_file_size, e.audio_checked_at,
+                e.artist, e.album, e.movie,
+                e.music_director, e.lyricist, e.release_year, e.artwork, e.source_name, e.source_reference
+         FROM extracted_metadata e
+         INNER JOIN scraper_sources s ON s.id = e.source_id
+         WHERE s.enabled = 1
+           AND e.audio_url IS NOT NULL
+           AND TRIM(e.audio_url) != ''
+           AND (e.audio_verify_status IS NULL OR e.audio_verify_status IN ('verified', 'unverified'))
+           AND LOWER(e.title) LIKE ?
+         ORDER BY e.audio_verified DESC, e.created_at DESC
+         LIMIT ?`
+      )
+      .all(likePattern, Math.min(50, Math.max(1, limit))) as Array<{
+      title: string;
+      audio_url: string;
+      audio_format: string | null;
+      audio_verified: number;
+      audio_verify_status: AudioVerifyStatus | null;
+      audio_verify_reason: string | null;
+      audio_content_type: string | null;
+      audio_file_size: number | null;
+      audio_checked_at: string | null;
+      artist: string | null;
+      album: string | null;
+      movie: string | null;
+      music_director: string | null;
+      lyricist: string | null;
+      release_year: number | null;
+      artwork: string | null;
+      source_name: string;
+      source_reference: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      title: r.title,
+      audioUrl: r.audio_url,
+      audioFormat: r.audio_format,
+      audioVerified: r.audio_verified === 1,
+      audioVerifyStatus: r.audio_verify_status,
+      audioVerifyReason: r.audio_verify_reason,
+      audioContentType: r.audio_content_type,
+      audioFileSize: r.audio_file_size,
+      audioFileSizeLabel: formatFileSizeBytes(r.audio_file_size),
+      audioCheckedAt: r.audio_checked_at,
+      artist: r.artist,
+      album: r.album,
+      movie: r.movie,
+      musicDirector: r.music_director,
+      lyricist: r.lyricist,
+      releaseYear: r.release_year,
+      artwork: r.artwork,
+      source: r.source_name,
+      sourceReference: r.source_reference,
+    }));
   }
 
   saveSongMatches(candidates: Array<SongMatchCandidate & { extractedId: string }>): SongMatchCandidate[] {

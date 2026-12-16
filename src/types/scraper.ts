@@ -33,6 +33,16 @@ export interface ScraperSearchConfig {
   pagination?: PaginationConfig;
 }
 
+export interface DetailCrawlConfig {
+  linkSelector: string;
+  maxPages?: number;
+  pageAlbumSelector?: SelectorRule;
+  pageMovieSelector?: SelectorRule;
+  pageMusicDirectorSelector?: SelectorRule;
+  pageReleaseYearSelector?: SelectorRule;
+  pageArtworkSelector?: SelectorRule;
+}
+
 export interface ScraperExtractionConfig {
   itemSelector?: string;
   itemsPath?: string;
@@ -46,6 +56,7 @@ export interface ScraperExtractionConfig {
   releaseYear?: SelectorRule;
   artwork?: SelectorRule;
   sourceReference?: SelectorRule;
+  detailCrawl?: DetailCrawlConfig;
 }
 
 export interface ScraperConfig {
@@ -74,10 +85,40 @@ export interface ScraperConfig {
   notes?: string;
 }
 
+export type AudioVerifyStatus =
+  | 'verified'
+  | 'unreachable'
+  | 'invalid_content'
+  | 'robots_blocked'
+  | 'preview_rejected'
+  | 'unsafe_url'
+  | 'unverified';
+
+export interface AudioLinkVerificationResult {
+  url: string;
+  finalUrl: string | null;
+  verified: boolean;
+  status: AudioVerifyStatus;
+  httpStatus: number | null;
+  contentType: string | null;
+  contentLength: number | null;
+  fileSizeLabel: string | null;
+  detectedFormat: string | null;
+  reason: string;
+  checkedAt: string;
+}
+
 export interface NormalizedMetadata {
   title: string;
   audioUrl: string | null;
   audioFormat: string | null;
+  audioVerified?: boolean;
+  audioVerifyStatus?: AudioVerifyStatus | null;
+  audioVerifyReason?: string | null;
+  audioContentType?: string | null;
+  audioFileSize?: number | null;
+  audioFileSizeLabel?: string | null;
+  audioCheckedAt?: string | null;
   artist: string | null;
   album: string | null;
   movie: string | null;

@@ -1,8 +1,9 @@
+import http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
-import { getDatabase } from './src/server/db/database';
+import { createServer as createViteServer, type ViteDevServer } from 'vite';
+import { closeDatabase, getDatabase } from './src/server/db/database';
 import { ScraperRepository } from './src/server/db/scraperRepository';
 import { AdminAuthManager } from './src/server/scraper/adminAuth';
 import { resolveTamilSongAudioStream } from './src/server/scraper/audioResolver';
@@ -63,9 +64,38 @@ function sanitizeQueryParam(raw: unknown, maxLen = 200): string {
   return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
 }
 
+function resolveServerBind(): { port: number; host: string } {
+  const args = process.argv.slice(2);
+  let cliPort: number | null = null;
+  let cliHost: string | null = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if ((arg === '--port' || arg === '-p') && args[i + 1]) {
+      const parsed = Number.parseInt(args[i + 1]!, 10);
+      if (Number.isFinite(parsed) && parsed > 0) cliPort = parsed;
+      i += 1;
+    } else if (arg?.startsWith('--port=')) {
+      const parsed = Number.parseInt(arg.slice('--port='.length), 10);
+      if (Number.isFinite(parsed) && parsed > 0) cliPort = parsed;
+    } else if (arg === '--host' && args[i + 1]) {
+      cliHost = args[i + 1]!;
+      i += 1;
+    } else if (arg?.startsWith('--host=')) {
+      cliHost = arg.slice('--host='.length);
+    }
+  }
+
+  const envPort = Number.parseInt(process.env.PORT || '', 10);
+  const port = cliPort ?? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
+  const host = cliHost && cliHost !== 'true' ? cliHost : '0.0.0.0';
+  return { port, host };
+}
+
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT || 3000);
+  const httpServer = http.createServer(app);
+  const { port: PORT, host: HOST } = resolveServerBind();
   const isProd = process.env.NODE_ENV === 'production';
 
   app.disable('x-powered-by');
@@ -268,11 +298,17 @@ async function startServer() {
             .slice(0, 5)
         : undefined;
 
+      const maxQueries =
+        typeof req.body?.maxQueries === 'number' && Number.isFinite(req.body.maxQueries)
+          ? Math.min(80, Math.max(1, Math.round(req.body.maxQueries)))
+          : undefined;
+
       const result = await syncActiveConnectorsToPlaylists(
         {
           playlistId,
           playlists: clientPlaylists,
           queries,
+          maxQueries,
           includeCatalogPlaylists: true,
         },
         { repo: scraperRepo, engine: scraperEngine }
@@ -299,9 +335,14 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
+  let vite: ViteDevServer | null = null;
   if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -313,9 +354,41 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`IsaiStream server running on http://localhost:${PORT}`);
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(PORT, HOST, () => {
+      httpServer.off('error', reject);
+      console.log(`IsaiStream server running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+      resolve();
+    });
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down IsaiStream server...`);
+    const forceExitTimer = setTimeout(() => process.exit(0), 3000);
+    forceExitTimer.unref();
+    void (async () => {
+      try {
+        if (vite) await vite.close();
+      } catch {
+        // Ignore Vite close error during shutdown
+      }
+      httpServer.close(() => {
+        try {
+          closeDatabase();
+        } catch {
+          // Ignore DB close error during shutdown
+        }
+        process.exit(0);
+      });
+    })();
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start IsaiStream server:', err);
+  process.exit(1);
+});

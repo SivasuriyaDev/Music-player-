@@ -57,6 +57,10 @@ function applyRuleTransform(
 const URL_ATTR_CANDIDATES = [
   'src',
   'href',
+  'data-download',
+  'data-download-url',
+  'data-file',
+  'data-track-url',
   'data-src',
   'data-audio',
   'data-mp3',
@@ -134,7 +138,7 @@ function findFallbackHtmlAudioUrl(
   allowedFormats?: string[]
 ): { url: string; format: string } | null {
   const candidates = root.find(
-    'audio, source, [data-audio], [data-mp3], [data-stream], [data-url], [data-src], a[href]'
+    'audio, source, a[download][href], [data-download], [data-download-url], [data-file], [data-track-url], [data-audio], [data-mp3], [data-stream], [data-url], [data-src], a[href]'
   );
   const list = [root, ...candidates.toArray().map((el) => $(el))];
   for (const el of list) {
@@ -201,9 +205,137 @@ function asNullableString(v: string | number | null): string | null {
   return s.length > 0 ? s : null;
 }
 
+export interface PageMetadataDefaults {
+  album?: string | null;
+  movie?: string | null;
+  musicDirector?: string | null;
+  releaseYear?: number | null;
+  artwork?: string | null;
+}
+
+export interface DetailPageLinkCandidate {
+  url: string;
+  label: string;
+  contextText: string;
+  defaults: PageMetadataDefaults;
+}
+
+export function extractDetailPageLinks(
+  payload: string,
+  config: ScraperConfig,
+  currentUrl: string,
+  query?: string
+): DetailPageLinkCandidate[] {
+  const dc = config.extraction.detailCrawl;
+  if (config.mode !== 'html' || !dc?.linkSelector) return [];
+
+  const html = typeof payload === 'string' ? payload : String(payload ?? '');
+  if (!html.trim()) return [];
+
+  const $ = cheerio.load(html);
+  $('script, style, noscript, iframe').remove();
+
+  let baseOrigin: string;
+  try {
+    baseOrigin = new URL(config.baseUrl).origin;
+  } catch {
+    return [];
+  }
+
+  const seenUrls = new Set<string>();
+  const candidates: DetailPageLinkCandidate[] = [];
+
+  $(dc.linkSelector).each((_, elem) => {
+    const link = $(elem);
+    const rawHref = link.attr('href')?.trim();
+    if (!rawHref) return;
+    const resolved = sanitizeResolvedUrl(rawHref, currentUrl);
+    if (!resolved) return;
+
+    try {
+      if (new URL(resolved).origin !== baseOrigin) return;
+    } catch {
+      return;
+    }
+
+    if (seenUrls.has(resolved)) return;
+    seenUrls.add(resolved);
+
+    const card = link.closest('li, article, .album-item, .card, .item, tr');
+    const scope = card.length > 0 ? card : link.parent();
+    const label = sanitizeExtractedText(link.text()) || '';
+    const contextText = sanitizeExtractedText(scope.text()) || label;
+    const cardMusician = sanitizeExtractedText(
+      scope.find('.album-musician, .music-director, .composer').first().text()
+    );
+    const cardArtworkRaw = scope.find('img').first().attr('src') ?? scope.find('img').first().attr('data-src');
+    const cardArtwork = sanitizeResolvedUrl(cardArtworkRaw, currentUrl);
+    const cardYear = parseReleaseYear(contextText) ?? parseReleaseYear(resolved);
+
+    candidates.push({
+      url: resolved,
+      label,
+      contextText,
+      defaults: {
+        album: label || null,
+        movie: label || null,
+        musicDirector: cardMusician || null,
+        releaseYear: cardYear,
+        artwork: cardArtwork,
+      },
+    });
+  });
+
+  const cleanQuery = (query ?? '').trim().toLowerCase();
+  if (!cleanQuery) return candidates;
+
+  const queryTokens = cleanQuery.split(/\s+/).filter((t) => t.length >= 2);
+  if (queryTokens.length === 0) return candidates;
+
+  const scored = candidates.map((cand, index) => {
+    const hay = `${cand.label} ${cand.contextText} ${cand.url}`.toLowerCase();
+    let score = 0;
+    if (hay.includes(cleanQuery)) score += 100;
+    for (const token of queryTokens) {
+      if (hay.includes(token)) score += 25;
+    }
+    return { cand, score, index };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.map((entry) => entry.cand);
+}
+
+export function extractPageLevelMetadata(
+  payload: string,
+  config: ScraperConfig
+): PageMetadataDefaults {
+  const dc = config.extraction.detailCrawl;
+  if (config.mode !== 'html' || !dc) return {};
+
+  const html = typeof payload === 'string' ? payload : String(payload ?? '');
+  if (!html.trim()) return {};
+
+  const $ = cheerio.load(html);
+  $('script, style, noscript, iframe').remove();
+  const root = $.root();
+
+  const yearRaw = extractHtmlField($, root, dc.pageReleaseYearSelector, config.baseUrl);
+  return {
+    album: asNullableString(extractHtmlField($, root, dc.pageAlbumSelector, config.baseUrl)),
+    movie: asNullableString(extractHtmlField($, root, dc.pageMovieSelector, config.baseUrl)),
+    musicDirector: asNullableString(
+      extractHtmlField($, root, dc.pageMusicDirectorSelector, config.baseUrl)
+    ),
+    releaseYear: typeof yearRaw === 'number' ? yearRaw : parseReleaseYear(yearRaw),
+    artwork: asNullableString(extractHtmlField($, root, dc.pageArtworkSelector, config.baseUrl)),
+  };
+}
+
 export function extractAndNormalizeMetadata(
   payload: string | unknown,
-  config: ScraperConfig
+  config: ScraperConfig,
+  pageDefaults?: PageMetadataDefaults
 ): NormalizedMetadata[] {
   const { extraction, baseUrl, mode, name } = config;
   const strictAudioOnly = config.strictAudioOnly !== false;
@@ -293,19 +425,39 @@ export function extractAndNormalizeMetadata(
     }
 
     const yearRaw = extractHtmlField($, root, extraction.releaseYear, baseUrl);
-    const releaseYear = typeof yearRaw === 'number' ? yearRaw : parseReleaseYear(yearRaw);
+    const releaseYear =
+      (typeof yearRaw === 'number' ? yearRaw : parseReleaseYear(yearRaw)) ??
+      pageDefaults?.releaseYear ??
+      null;
+
+    const extractedAlbum =
+      asNullableString(extractHtmlField($, root, extraction.album, baseUrl)) ??
+      pageDefaults?.album ??
+      null;
+    const extractedMovie =
+      asNullableString(extractHtmlField($, root, extraction.movie, baseUrl)) ??
+      pageDefaults?.movie ??
+      extractedAlbum;
+    const extractedComposer =
+      asNullableString(extractHtmlField($, root, extraction.musicDirector, baseUrl)) ??
+      pageDefaults?.musicDirector ??
+      null;
+    const extractedArtwork =
+      asNullableString(extractHtmlField($, root, extraction.artwork, baseUrl)) ??
+      pageDefaults?.artwork ??
+      null;
 
     results.push({
       title: titleVal,
       audioUrl: validAudio?.url ?? null,
       audioFormat: validAudio?.format ?? null,
       artist: asNullableString(extractHtmlField($, root, extraction.artist, baseUrl)),
-      album: asNullableString(extractHtmlField($, root, extraction.album, baseUrl)),
-      movie: asNullableString(extractHtmlField($, root, extraction.movie, baseUrl)),
-      musicDirector: asNullableString(extractHtmlField($, root, extraction.musicDirector, baseUrl)),
+      album: extractedAlbum,
+      movie: extractedMovie,
+      musicDirector: extractedComposer,
       lyricist: asNullableString(extractHtmlField($, root, extraction.lyricist, baseUrl)),
       releaseYear,
-      artwork: asNullableString(extractHtmlField($, root, extraction.artwork, baseUrl)),
+      artwork: extractedArtwork,
       source: name,
       sourceReference: asNullableString(extractHtmlField($, root, extraction.sourceReference, baseUrl)),
     });
@@ -318,6 +470,11 @@ export function extractAndNormalizeMetadata(
       'audio[src]',
       'audio source[src]',
       'source[src]',
+      'a[download][href]',
+      '[data-download]',
+      '[data-download-url]',
+      '[data-file]',
+      '[data-track-url]',
       '[data-audio]',
       '[data-mp3]',
       '[data-stream]',

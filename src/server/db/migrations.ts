@@ -144,6 +144,21 @@ export const SCRAPER_MIGRATIONS: Migration[] = [
         ON extracted_metadata (audio_format);
     `,
   },
+  {
+    id: '003_add_audio_verification_columns',
+    description:
+      'Add audio download link verification status, content-type, file size, and timestamp columns to extracted_metadata',
+    sql: `
+      ALTER TABLE extracted_metadata ADD COLUMN audio_verified INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE extracted_metadata ADD COLUMN audio_verify_status TEXT;
+      ALTER TABLE extracted_metadata ADD COLUMN audio_verify_reason TEXT;
+      ALTER TABLE extracted_metadata ADD COLUMN audio_content_type TEXT;
+      ALTER TABLE extracted_metadata ADD COLUMN audio_file_size INTEGER;
+      ALTER TABLE extracted_metadata ADD COLUMN audio_checked_at TEXT;
+      CREATE INDEX IF NOT EXISTS idx_extracted_metadata_audio_verified
+        ON extracted_metadata (audio_verified, created_at DESC);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): string[] {
