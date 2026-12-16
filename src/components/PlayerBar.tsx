@@ -133,7 +133,7 @@ export function PlayerBar({
             }}
             className="relative rounded-xl bg-[#242426] border border-white/[0.08] shadow-2xl overflow-hidden"
           >
-            <div className="flex items-center gap-2 px-2.5 py-2">
+            <div className="flex items-center gap-2 px-2.5 pt-2 pb-1">
               <button
                 type="button"
                 onClick={onOpenFullScreen}
@@ -143,7 +143,7 @@ export function PlayerBar({
                 <CoverArt
                   src={currentSong.imageUrl}
                   alt={currentSong.title}
-                  className="w-10 h-10 rounded-md shrink-0"
+                  className="w-9 h-9 rounded-md shrink-0"
                 />
                 <div className="min-w-0 flex-1">
                   <p className="text-[13px] font-semibold text-white truncate leading-tight">
@@ -166,16 +166,16 @@ export function PlayerBar({
                     isDownloaded ? onDeleteOfflineSong(currentSong) : onDownloadSong(currentSong)
                   }
                   aria-label={isDownloaded ? `Remove offline download` : `Download ${currentSong.title} offline`}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     isDownloaded ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
                   }`}
                 >
                   {isDownloading ? (
-                    <Loader2 className="w-[17px] h-[17px] animate-spin text-[#1DB954]" />
+                    <Loader2 className="w-4 h-4 animate-spin text-[#1DB954]" />
                   ) : isDownloaded ? (
-                    <CheckCircle2 className="w-[17px] h-[17px]" />
+                    <CheckCircle2 className="w-4 h-4" />
                   ) : (
-                    <ArrowDownCircle className="w-[17px] h-[17px]" />
+                    <ArrowDownCircle className="w-4 h-4" />
                   )}
                 </button>
 
@@ -184,37 +184,89 @@ export function PlayerBar({
                   onClick={() => onToggleLike(currentSong)}
                   aria-label={isLiked ? `Unlike ${currentSong.title}` : `Like ${currentSong.title}`}
                   aria-pressed={isLiked}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     isLiked ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
                   }`}
                 >
-                  <Heart className={`w-[17px] h-[17px] ${isLiked ? 'fill-[#1DB954]' : ''}`} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onTogglePlay}
-                  aria-label={isResolving ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
-                  className="w-9 h-9 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform"
-                >
-                  {isResolving ? (
-                    <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
-                  ) : hasAudio && isPlaying ? (
-                    <Pause className="w-5 h-5 fill-current" />
-                  ) : (
-                    <Play className="w-5 h-5 fill-current ml-0.5" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onNext}
-                  aria-label="Next song"
-                  className="w-9 h-9 rounded-full text-zinc-200 active:text-white flex items-center justify-center active:scale-95 transition-transform"
-                >
-                  <SkipForward className="w-[18px] h-[18px] fill-current" />
+                  <Heart className={`w-4 h-4 ${isLiked ? 'fill-[#1DB954]' : ''}`} />
                 </button>
               </div>
+            </div>
+
+            {/* Compact Mini-Player Transport Controls: Shuffle, Previous, Play/Pause, Next, Repeat */}
+            <div className="flex items-center justify-between px-3 pb-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={onToggleShuffle}
+                aria-label={isShuffle ? 'Disable shuffle' : 'Enable shuffle'}
+                aria-pressed={isShuffle}
+                className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                  isShuffle ? 'text-[#1DB954]' : 'text-zinc-400 active:text-white'
+                }`}
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                {isShuffle ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
+                  />
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                onClick={onPrev}
+                aria-label="Previous song"
+                className="w-8 h-8 rounded-full text-zinc-200 active:text-white flex items-center justify-center active:scale-95 transition-transform"
+              >
+                <SkipBack className="w-4 h-4 fill-current" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                aria-label={isResolving ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
+                className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center active:scale-95 transition-transform shadow"
+              >
+                {isResolving ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-black" />
+                ) : hasAudio && isPlaying ? (
+                  <Pause className="w-4 h-4 fill-current" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onNext}
+                aria-label="Next song"
+                className="w-8 h-8 rounded-full text-zinc-200 active:text-white flex items-center justify-center active:scale-95 transition-transform"
+              >
+                <SkipForward className="w-4 h-4 fill-current" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onCycleRepeat}
+                aria-label={repeatAriaLabel}
+                aria-pressed={repeatMode !== 'off'}
+                className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                  repeatMode !== 'off' ? 'text-[#1DB954]' : 'text-zinc-400 active:text-white'
+                }`}
+              >
+                {repeatMode === 'one' ? (
+                  <Repeat1 className="w-3.5 h-3.5" />
+                ) : (
+                  <Repeat className="w-3.5 h-3.5" />
+                )}
+                {repeatMode !== 'off' ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
+                  />
+                ) : null}
+              </button>
             </div>
 
             <div aria-hidden="true" className="h-[2px] w-full bg-white/15">

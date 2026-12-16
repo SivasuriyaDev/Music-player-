@@ -7,15 +7,10 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Repeat,
-  Repeat1,
-  Shuffle,
-  SkipBack,
-  SkipForward,
   Sparkles,
 } from 'lucide-react';
 import { useState } from 'react';
-import type { PlayingPlaylistContext, Playlist, RepeatMode, Song, SpotifyDirectoryItem } from '../types/music';
+import type { PlayingPlaylistContext, Playlist, Song, SpotifyDirectoryItem } from '../types/music';
 import { formatOfflineBytes } from '../utils/offlineStore';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
@@ -37,8 +32,6 @@ interface HomeViewProps {
   resumeTime?: number;
   resumeDuration?: number;
   isResolvingCurrentSong?: boolean;
-  isShuffle?: boolean;
-  repeatMode?: RepeatMode;
   playingPlaylist?: PlayingPlaylistContext | null;
   downloadedTracksCount: number;
   downloadedBytes: number;
@@ -55,11 +48,6 @@ interface HomeViewProps {
   onOpenSpotifyView: () => void;
   onOpenDownloads: () => void;
   onTogglePlayCurrent?: () => void;
-  onNext?: () => void;
-  onPrev?: () => void;
-  onToggleShuffle?: () => void;
-  onCycleRepeat?: () => void;
-  onSeek?: (seconds: number) => void;
   onOpenPlayer?: () => void;
   onOpenPlayingPlaylist?: () => void;
   onDownloadSong: (song: Song) => void;
@@ -95,8 +83,6 @@ export function HomeView({
   resumeTime = 0,
   resumeDuration = 0,
   isResolvingCurrentSong = false,
-  isShuffle = false,
-  repeatMode = 'off',
   playingPlaylist = null,
   downloadedTracksCount,
   downloadedBytes,
@@ -113,11 +99,6 @@ export function HomeView({
   onOpenSpotifyView,
   onOpenDownloads,
   onTogglePlayCurrent,
-  onNext,
-  onPrev,
-  onToggleShuffle,
-  onCycleRepeat,
-  onSeek,
   onOpenPlayer,
   onOpenPlayingPlaylist,
   onDownloadSong,
@@ -248,9 +229,9 @@ export function HomeView({
       {homeTab === 'all' && resumeSong ? (
         <section
           aria-labelledby="home-now-playing-heading"
-          className="rounded-2xl bg-gradient-to-r from-[#1DB954]/15 via-[#1c1c20] to-[#18181b] border border-white/10 p-3.5 sm:p-4 shadow-lg"
+          className="rounded-2xl bg-gradient-to-r from-[#1DB954]/15 via-[#1c1c20] to-[#18181b] border border-white/10 p-3 sm:p-4 shadow-lg"
         >
-          <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2 min-w-0">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -266,22 +247,17 @@ export function HomeView({
               </h2>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {playingPlaylist && onOpenPlayingPlaylist ? (
-                <button
-                  type="button"
-                  onClick={onOpenPlayingPlaylist}
-                  className="inline-flex items-center gap-1 max-w-[170px] sm:max-w-[240px] px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-semibold text-zinc-200 transition-colors"
-                >
-                  <ListMusic className="w-3 h-3 text-[#1DB954] shrink-0" />
-                  <span className="truncate">{playingPlaylist.name}</span>
-                  <ChevronRight className="w-3 h-3 text-zinc-400 shrink-0" />
-                </button>
-              ) : null}
-              <span className="font-mono-tabular text-[11px] font-medium text-zinc-300">
-                {formatDuration(resumeTime)} / {formatDuration(effectiveResumeDuration)}
-              </span>
-            </div>
+            {playingPlaylist && onOpenPlayingPlaylist ? (
+              <button
+                type="button"
+                onClick={onOpenPlayingPlaylist}
+                className="inline-flex items-center gap-1 max-w-[180px] sm:max-w-[240px] px-2.5 py-0.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-semibold text-zinc-200 transition-colors shrink-0"
+              >
+                <ListMusic className="w-3 h-3 text-[#1DB954] shrink-0" />
+                <span className="truncate">{playingPlaylist.name}</span>
+                <ChevronRight className="w-3 h-3 text-zinc-400 shrink-0" />
+              </button>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-3">
@@ -294,160 +270,68 @@ export function HomeView({
               <CoverArt
                 src={resumeSong.imageUrl}
                 alt={resumeSong.title}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl shrink-0 shadow-md group-hover:scale-[1.02] transition-transform"
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl shrink-0 shadow-md group-hover:scale-[1.02] transition-transform"
               />
               <div className="min-w-0 flex-1">
                 <p className="font-display text-sm sm:text-base font-bold text-white truncate group-hover:underline">
                   {resumeSong.title}
                 </p>
                 <p className="text-xs text-zinc-300 truncate mt-0.5">{resumeSong.artist}</p>
+                <p className="font-mono-tabular text-[11px] text-zinc-400 mt-0.5">
+                  {formatDuration(resumeTime)} / {formatDuration(effectiveResumeDuration)}
+                </p>
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenPlayer}
-              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-zinc-200 transition-colors shrink-0"
-            >
-              <span>Open Player</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Interactive Seek Bar */}
-          <div className="mt-3">
-            {onSeek ? (
-              <input
-                type="range"
-                aria-label="Seek Now Playing position"
-                min={0}
-                max={effectiveResumeDuration || 100}
-                disabled={effectiveResumeDuration <= 0}
-                value={Math.min(resumeTime, effectiveResumeDuration || 100)}
-                onChange={(e) => onSeek(Number(e.target.value))}
-                className="player-slider w-full h-1.5 rounded-full disabled:opacity-45"
-                style={{
-                  background: `linear-gradient(to right, #1DB954 ${resumeProgressPct}%, rgba(255,255,255,0.2) ${resumeProgressPct}%)`,
-                }}
-              />
-            ) : (
-              <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className="h-full bg-[#1DB954] rounded-full transition-[width] duration-200"
-                  style={{ width: `${resumeProgressPct}%` }}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Transport Controls: Shuffle, Previous, Play/Pause/Resume, Next, Repeat */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 max-w-md mx-auto">
-            <button
-              type="button"
-              onClick={onToggleShuffle}
-              aria-label={isShuffle ? 'Disable shuffle' : 'Enable shuffle'}
-              aria-pressed={isShuffle}
-              title={isShuffle ? 'Shuffle On' : 'Shuffle Off'}
-              className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
-                isShuffle ? 'text-[#1DB954] bg-[#1DB954]/10' : 'text-zinc-400 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <Shuffle className="w-4 h-4" />
-              {isShuffle ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
-                />
+            <div className="flex items-center gap-2 shrink-0">
+              {onTogglePlayCurrent ? (
+                <button
+                  type="button"
+                  onClick={onTogglePlayCurrent}
+                  aria-label={
+                    isResolvingCurrentSong
+                      ? 'Loading song'
+                      : isPlaying
+                        ? `Pause ${resumeSong.title}`
+                        : resumeTime > 0
+                          ? `Resume ${resumeSong.title} from ${formatDuration(resumeTime)}`
+                          : `Play ${resumeSong.title}`
+                  }
+                  className="min-h-[38px] px-3.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] active:scale-95 text-black text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition-transform"
+                >
+                  {isResolvingCurrentSong ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : isPlaying ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                      <span>{resumeTime > 0 ? 'Resume' : 'Play'}</span>
+                    </>
+                  )}
+                </button>
               ) : null}
-            </button>
 
-            <button
-              type="button"
-              onClick={onPrev}
-              aria-label="Previous song"
-              title="Previous"
-              className="w-10 h-10 rounded-full text-zinc-200 hover:text-white hover:bg-white/10 active:scale-95 flex items-center justify-center transition-all"
-            >
-              <SkipBack className="w-5 h-5 fill-current" />
-            </button>
-
-            {onTogglePlayCurrent ? (
               <button
                 type="button"
-                onClick={onTogglePlayCurrent}
-                aria-label={
-                  isResolvingCurrentSong
-                    ? 'Loading song'
-                    : isPlaying
-                      ? `Pause ${resumeSong.title}`
-                      : resumeTime > 0
-                        ? `Resume ${resumeSong.title} from ${formatDuration(resumeTime)}`
-                        : `Play ${resumeSong.title}`
-                }
-                className="min-h-[42px] px-5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] active:scale-95 text-black text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-lg transition-all shrink-0"
+                onClick={onOpenPlayer}
+                aria-label="Open Now Playing screen"
+                className="hidden sm:inline-flex items-center gap-1 px-3 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-zinc-200 transition-colors"
               >
-                {isResolvingCurrentSong ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : isPlaying ? (
-                  <>
-                    <Pause className="w-4 h-4 fill-current" />
-                    <span>Pause</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                    <span>{resumeTime > 0 ? 'Resume' : 'Play'}</span>
-                  </>
-                )}
+                <span>Player</span>
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
-            ) : null}
+            </div>
+          </div>
 
-            <button
-              type="button"
-              onClick={onNext}
-              aria-label="Next song"
-              title="Next"
-              className="w-10 h-10 rounded-full text-zinc-200 hover:text-white hover:bg-white/10 active:scale-95 flex items-center justify-center transition-all"
-            >
-              <SkipForward className="w-5 h-5 fill-current" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onCycleRepeat}
-              aria-label={
-                repeatMode === 'off'
-                  ? 'Enable repeat'
-                  : repeatMode === 'all'
-                    ? 'Repeat one song'
-                    : 'Disable repeat'
-              }
-              aria-pressed={repeatMode !== 'off'}
-              title={
-                repeatMode === 'off'
-                  ? 'Repeat Off'
-                  : repeatMode === 'all'
-                    ? 'Repeat All'
-                    : 'Repeat One'
-              }
-              className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
-                repeatMode !== 'off'
-                  ? 'text-[#1DB954] bg-[#1DB954]/10'
-                  : 'text-zinc-400 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              {repeatMode === 'one' ? (
-                <Repeat1 className="w-4 h-4" />
-              ) : (
-                <Repeat className="w-4 h-4" />
-              )}
-              {repeatMode !== 'off' ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
-                />
-              ) : null}
-            </button>
+          <div aria-hidden="true" className="mt-2.5 h-1 rounded-full bg-white/15 overflow-hidden">
+            <div
+              className="h-full bg-[#1DB954] rounded-full transition-[width] duration-200"
+              style={{ width: `${resumeProgressPct}%` }}
+            />
           </div>
         </section>
       ) : null}

@@ -2925,8 +2925,6 @@ export default function App() {
                 loading={autoLoading}
                 currentSongId={resolvedCurrentSong?.id}
                 isPlaying={isPlaying}
-                isShuffle={isShuffle}
-                repeatMode={repeatMode}
                 likedSongIds={likedSongIds}
                 onOpenPlaylist={(id) => handleNavigate('playlist', id)}
                 onPlayPlaylist={(pl) => handlePlayPlaylist(pl, false)}
@@ -2934,11 +2932,6 @@ export default function App() {
                 onOpenSpotifyView={() => handleNavigate('spotify')}
                 onOpenDownloads={handleOpenDownloads}
                 onTogglePlayCurrent={handleTogglePlayCurrent}
-                onNext={handleNext}
-                onPrev={handlePrev}
-                onToggleShuffle={() => setIsShuffle((s) => !s)}
-                onCycleRepeat={handleCycleRepeat}
-                onSeek={handleSeek}
                 onOpenPlayer={() => handleNavigate('player')}
                 onOpenPlayingPlaylist={handleOpenPlayingPlaylist}
                 onDownloadSong={(s) => void handleDownloadSong(s)}
