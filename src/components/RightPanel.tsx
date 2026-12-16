@@ -1,6 +1,21 @@
-import { ArrowDownCircle, CheckCircle2, Heart, ListMusic, Loader2, Play, X } from 'lucide-react';
+import {
+  ArrowDownCircle,
+  CheckCircle2,
+  ChevronRight,
+  Heart,
+  ListMusic,
+  Loader2,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  X,
+} from 'lucide-react';
 import { useState } from 'react';
-import type { Song } from '../types/music';
+import type { PlayingPlaylistContext, RepeatMode, Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 
@@ -9,33 +24,53 @@ interface RightPanelProps {
   currentSong: Song | null;
   isPlaying: boolean;
   isResolving?: boolean;
+  isShuffle?: boolean;
+  repeatMode?: RepeatMode;
   isDownloaded: boolean;
   isDownloading: boolean;
   queue: Song[];
   recentlyPlayed: Song[];
   likedSongIds: Set<string>;
+  playingPlaylist?: PlayingPlaylistContext | null;
   onClose: () => void;
+  onTogglePlay?: () => void;
+  onNext?: () => void;
+  onPrev?: () => void;
+  onToggleShuffle?: () => void;
+  onCycleRepeat?: () => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onToggleLike: (song: Song) => void;
   onDownloadSong: (song: Song) => void;
   onDeleteOfflineSong: (song: Song) => void;
   onSelectArtist: (artistName: string) => void;
+  onOpenPlayingPlaylist?: () => void;
 }
 
 export function RightPanel({
   open,
   currentSong,
+  isPlaying,
+  isResolving = false,
+  isShuffle = false,
+  repeatMode = 'off',
   isDownloaded,
   isDownloading,
   queue,
   recentlyPlayed,
   likedSongIds,
+  playingPlaylist,
   onClose,
+  onTogglePlay,
+  onNext,
+  onPrev,
+  onToggleShuffle,
+  onCycleRepeat,
   onPlaySong,
   onToggleLike,
   onDownloadSong,
   onDeleteOfflineSong,
   onSelectArtist,
+  onOpenPlayingPlaylist,
 }: RightPanelProps) {
   const [tab, setTab] = useState<'now' | 'queue' | 'recent'>('now');
 
@@ -55,9 +90,21 @@ export function RightPanel({
       {/* Panel Header */}
       <div className="px-4 py-3.5 flex items-center justify-between gap-2 shrink-0">
         {tab === 'now' ? (
-          <p className="text-sm font-bold text-white truncate">
-            {currentSong ? currentSong.album : 'Now Playing'}
-          </p>
+          playingPlaylist && onOpenPlayingPlaylist ? (
+            <button
+              type="button"
+              onClick={onOpenPlayingPlaylist}
+              title={`Open playlist ${playingPlaylist.name}`}
+              className="inline-flex items-center gap-1 min-w-0 text-sm font-bold text-white hover:text-[#1DB954] transition-colors"
+            >
+              <span className="truncate">{playingPlaylist.name}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            </button>
+          ) : (
+            <p className="text-sm font-bold text-white truncate">
+              {currentSong ? currentSong.album : 'Now Playing'}
+            </p>
+          )
         ) : (
           <div className="flex items-center gap-1">
             <button
@@ -169,6 +216,98 @@ export function RightPanel({
                   <Heart
                     className={`w-5 h-5 ${likedSongIds.has(currentSong.id) ? 'fill-[#1DB954]' : ''}`}
                   />
+                </button>
+              </div>
+
+              {/* Transport Controls in Now Playing Panel */}
+              <div className="rounded-lg bg-[#242424] px-3 py-2.5 flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  onClick={onToggleShuffle}
+                  aria-label={isShuffle ? 'Disable shuffle' : 'Enable shuffle'}
+                  aria-pressed={isShuffle}
+                  title={isShuffle ? 'Shuffle On' : 'Shuffle Off'}
+                  className={`relative p-2 rounded-full transition-colors ${
+                    isShuffle ? 'text-[#1DB954]' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Shuffle className="w-4 h-4" />
+                  {isShuffle ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
+                    />
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onPrev}
+                  aria-label="Previous song"
+                  title="Previous"
+                  className="p-2 rounded-full text-zinc-200 hover:text-white transition-colors"
+                >
+                  <SkipBack className="w-4 h-4 fill-current" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onTogglePlay}
+                  aria-label={isResolving ? 'Loading song' : isPlaying ? 'Pause' : 'Play'}
+                  className="w-9 h-9 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center transition-transform"
+                >
+                  {isResolving ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-black" />
+                  ) : isPlaying ? (
+                    <Pause className="w-4 h-4 fill-current" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onNext}
+                  aria-label="Next song"
+                  title="Next"
+                  className="p-2 rounded-full text-zinc-200 hover:text-white transition-colors"
+                >
+                  <SkipForward className="w-4 h-4 fill-current" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onCycleRepeat}
+                  aria-label={
+                    repeatMode === 'off'
+                      ? 'Enable repeat'
+                      : repeatMode === 'all'
+                        ? 'Repeat one song'
+                        : 'Disable repeat'
+                  }
+                  aria-pressed={repeatMode !== 'off'}
+                  title={
+                    repeatMode === 'off'
+                      ? 'Repeat Off'
+                      : repeatMode === 'all'
+                        ? 'Repeat All'
+                        : 'Repeat One'
+                  }
+                  className={`relative p-2 rounded-full transition-colors ${
+                    repeatMode !== 'off' ? 'text-[#1DB954]' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {repeatMode === 'one' ? (
+                    <Repeat1 className="w-4 h-4" />
+                  ) : (
+                    <Repeat className="w-4 h-4" />
+                  )}
+                  {repeatMode !== 'off' ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
+                    />
+                  ) : null}
                 </button>
               </div>
 

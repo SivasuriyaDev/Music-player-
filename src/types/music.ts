@@ -103,3 +103,10 @@ export interface CustomMp3Input {
   mp3Url: string;
   targetPlaylistId?: string;
 }
+
+export interface PlayingPlaylistContext {
+  id: string;
+  name: string;
+  kind: 'playlist' | 'liked';
+}
+

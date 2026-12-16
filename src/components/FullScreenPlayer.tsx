@@ -2,6 +2,7 @@ import {
   ArrowDownCircle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Heart,
   ListMusic,
@@ -18,7 +19,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { RepeatMode, Song } from '../types/music';
+import type { PlayingPlaylistContext, RepeatMode, Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 
@@ -40,6 +41,7 @@ interface FullScreenPlayerProps {
   queue: Song[];
   recentlyPlayed: Song[];
   likedSongIds: Set<string>;
+  playingPlaylist?: PlayingPlaylistContext | null;
   isSongDownloaded: (song: Song) => boolean;
   onClose: () => void;
   onTogglePlay: () => void;
@@ -56,6 +58,7 @@ interface FullScreenPlayerProps {
   onSelectArtist: (artistName: string) => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onRequestAddToPlaylist: (song: Song) => void;
+  onOpenPlayingPlaylist?: () => void;
 }
 
 export function FullScreenPlayer({
@@ -76,6 +79,7 @@ export function FullScreenPlayer({
   queue,
   recentlyPlayed,
   likedSongIds,
+  playingPlaylist,
   isSongDownloaded,
   onClose,
   onTogglePlay,
@@ -92,6 +96,7 @@ export function FullScreenPlayer({
   onSelectArtist,
   onPlaySong,
   onRequestAddToPlaylist,
+  onOpenPlayingPlaylist,
 }: FullScreenPlayerProps) {
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [queueTab, setQueueTab] = useState<'queue' | 'recent'>('queue');
@@ -274,13 +279,29 @@ export function FullScreenPlayer({
             <p className="text-[11px] font-medium text-[#1DB954] truncate">
               {isDownloaded
                 ? 'Playing Offline'
-                : hasAudio
-                  ? 'Now Playing'
-                  : isResolving
-                    ? 'Loading Track...'
-                    : 'Tamil Track'}
+                : playingPlaylist
+                  ? 'Playing From Playlist'
+                  : hasAudio
+                    ? 'Now Playing'
+                    : isResolving
+                      ? 'Loading Track...'
+                      : 'Tamil Track'}
             </p>
-            <p className="text-xs sm:text-sm font-semibold text-white truncate">{song.album}</p>
+            {playingPlaylist && onOpenPlayingPlaylist ? (
+              <button
+                type="button"
+                onClick={onOpenPlayingPlaylist}
+                aria-label={`Open playlist ${playingPlaylist.name}`}
+                title={`Go to ${playingPlaylist.name}`}
+                className="mt-0.5 inline-flex items-center justify-center gap-1 max-w-full px-2.5 py-0.5 rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-[0.98] text-xs sm:text-sm font-semibold text-white transition-all"
+              >
+                <ListMusic className="w-3.5 h-3.5 text-[#1DB954] shrink-0" />
+                <span className="truncate">{playingPlaylist.name}</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              </button>
+            ) : (
+              <p className="text-xs sm:text-sm font-semibold text-white truncate">{song.album}</p>
+            )}
           </div>
 
           <button

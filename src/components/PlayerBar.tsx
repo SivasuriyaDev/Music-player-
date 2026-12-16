@@ -99,27 +99,41 @@ export function PlayerBar({
 
   return (
     <>
-      {/* Mobile Floating Mini-Player Card (Tap or Swipe Up to Expand Full Page) */}
+      {/* Mobile Floating Mini-Player Card (Tap/Swipe Up to Expand, Swipe Left/Right for Next/Prev) */}
       {currentSong && !playerPageActive ? (
         <div className="lg:hidden shrink-0 px-2 pb-1.5 pt-0.5 bg-gradient-to-t from-black via-black/95 to-transparent z-30">
           <div
             onTouchStart={(e) => {
               const t = e.touches[0];
               if (t) {
+                e.currentTarget.dataset.touchX = String(t.clientX);
                 e.currentTarget.dataset.touchY = String(t.clientY);
               }
             }}
             onTouchEnd={(e) => {
+              const startX = Number(e.currentTarget.dataset.touchX || '0');
               const startY = Number(e.currentTarget.dataset.touchY || '0');
+              const endX = e.changedTouches[0]?.clientX ?? startX;
               const endY = e.changedTouches[0]?.clientY ?? startY;
+              delete e.currentTarget.dataset.touchX;
               delete e.currentTarget.dataset.touchY;
-              if (startY - endY > 32) {
+              const dx = endX - startX;
+              const dy = startY - endY;
+              if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                if (dx < 0) {
+                  onNext();
+                } else {
+                  onPrev();
+                }
+                return;
+              }
+              if (dy > 32) {
                 onOpenFullScreen();
               }
             }}
             className="relative rounded-xl bg-[#242426] border border-white/[0.08] shadow-2xl overflow-hidden"
           >
-            <div className="flex items-center gap-2.5 px-2.5 py-2">
+            <div className="flex items-center gap-2 px-2.5 py-2">
               <button
                 type="button"
                 onClick={onOpenFullScreen}
@@ -152,16 +166,16 @@ export function PlayerBar({
                     isDownloaded ? onDeleteOfflineSong(currentSong) : onDownloadSong(currentSong)
                   }
                   aria-label={isDownloaded ? `Remove offline download` : `Download ${currentSong.title} offline`}
-                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                     isDownloaded ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
                   }`}
                 >
                   {isDownloading ? (
-                    <Loader2 className="w-[18px] h-[18px] animate-spin text-[#1DB954]" />
+                    <Loader2 className="w-[17px] h-[17px] animate-spin text-[#1DB954]" />
                   ) : isDownloaded ? (
-                    <CheckCircle2 className="w-[18px] h-[18px]" />
+                    <CheckCircle2 className="w-[17px] h-[17px]" />
                   ) : (
-                    <ArrowDownCircle className="w-[18px] h-[18px]" />
+                    <ArrowDownCircle className="w-[17px] h-[17px]" />
                   )}
                 </button>
 
@@ -170,18 +184,18 @@ export function PlayerBar({
                   onClick={() => onToggleLike(currentSong)}
                   aria-label={isLiked ? `Unlike ${currentSong.title}` : `Like ${currentSong.title}`}
                   aria-pressed={isLiked}
-                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                     isLiked ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
                   }`}
                 >
-                  <Heart className={`w-[18px] h-[18px] ${isLiked ? 'fill-[#1DB954]' : ''}`} />
+                  <Heart className={`w-[17px] h-[17px] ${isLiked ? 'fill-[#1DB954]' : ''}`} />
                 </button>
 
                 <button
                   type="button"
                   onClick={onTogglePlay}
                   aria-label={isResolving ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
-                  className="w-10 h-10 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform"
+                  className="w-9 h-9 rounded-full text-white flex items-center justify-center active:scale-95 transition-transform"
                 >
                   {isResolving ? (
                     <Loader2 className="w-5 h-5 animate-spin text-[#1DB954]" />
@@ -190,6 +204,15 @@ export function PlayerBar({
                   ) : (
                     <Play className="w-5 h-5 fill-current ml-0.5" />
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onNext}
+                  aria-label="Next song"
+                  className="w-9 h-9 rounded-full text-zinc-200 active:text-white flex items-center justify-center active:scale-95 transition-transform"
+                >
+                  <SkipForward className="w-[18px] h-[18px] fill-current" />
                 </button>
               </div>
             </div>

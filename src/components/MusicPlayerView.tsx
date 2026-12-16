@@ -2,6 +2,7 @@ import {
   ArrowDownCircle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Heart,
   ListMusic,
@@ -19,7 +20,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useState } from 'react';
-import type { RepeatMode, Song } from '../types/music';
+import type { PlayingPlaylistContext, RepeatMode, Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 import appLogo from '../assets/images/isaistream_app_logo_1797443898962.jpg';
@@ -41,6 +42,7 @@ interface MusicPlayerViewProps {
   queue: Song[];
   recentlyPlayed: Song[];
   likedSongIds: Set<string>;
+  playingPlaylist?: PlayingPlaylistContext | null;
   isSongDownloaded: (song: Song) => boolean;
   onTogglePlay: () => void;
   onNext: () => void;
@@ -57,6 +59,7 @@ interface MusicPlayerViewProps {
   onSelectArtist: (artistName: string) => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onOpenFullScreen: () => void;
+  onOpenPlayingPlaylist?: () => void;
   onMinimize: () => void;
   onBrowseHome: () => void;
 }
@@ -78,6 +81,7 @@ export function MusicPlayerView({
   queue,
   recentlyPlayed,
   likedSongIds,
+  playingPlaylist,
   isSongDownloaded,
   onTogglePlay,
   onNext,
@@ -94,6 +98,7 @@ export function MusicPlayerView({
   onSelectArtist,
   onPlaySong,
   onOpenFullScreen,
+  onOpenPlayingPlaylist,
   onMinimize,
   onBrowseHome,
 }: MusicPlayerViewProps) {
@@ -177,13 +182,29 @@ export function MusicPlayerView({
           <p className="text-[11px] font-medium text-[#1DB954] truncate">
             {isDownloaded
               ? 'Playing Offline'
-              : hasAudio
-                ? 'Now Playing'
-                : isResolving
-                  ? 'Loading Track...'
-                  : 'Ready To Play'}
+              : playingPlaylist
+                ? 'Playing From Playlist'
+                : hasAudio
+                  ? 'Now Playing'
+                  : isResolving
+                    ? 'Loading Track...'
+                    : 'Ready To Play'}
           </p>
-          <p className="text-sm font-bold text-white truncate">{currentSong.album}</p>
+          {playingPlaylist && onOpenPlayingPlaylist ? (
+            <button
+              type="button"
+              onClick={onOpenPlayingPlaylist}
+              aria-label={`Open playlist ${playingPlaylist.name}`}
+              title={`Open ${playingPlaylist.name}`}
+              className="mt-0.5 inline-flex items-center justify-center gap-1 max-w-full px-2.5 py-0.5 rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-[0.98] text-sm font-bold text-white transition-all"
+            >
+              <ListMusic className="w-3.5 h-3.5 text-[#1DB954] shrink-0" />
+              <span className="truncate">{playingPlaylist.name}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            </button>
+          ) : (
+            <p className="text-sm font-bold text-white truncate">{currentSong.album}</p>
+          )}
         </div>
 
         <button

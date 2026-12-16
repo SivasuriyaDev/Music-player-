@@ -70,6 +70,7 @@ export function TrackTable({
           return (
             <div
               key={song.id}
+              data-song-id={song.id}
               className={`flex items-center gap-2 min-h-[64px] py-1.5 px-1.5 rounded-lg transition-colors ${
                 isCurrent ? 'bg-white/[0.09]' : 'active:bg-white/[0.06]'
               }`}
@@ -199,6 +200,7 @@ export function TrackTable({
               return (
                 <tr
                   key={song.id}
+                  data-song-id={song.id}
                   onDoubleClick={() => onPlaySong(song, songs)}
                   className={`group rounded-md transition-colors duration-100 ${
                     isCurrent ? 'bg-white/[0.10]' : 'hover:bg-white/[0.07]'

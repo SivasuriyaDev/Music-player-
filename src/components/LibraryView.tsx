@@ -82,7 +82,12 @@ export function LibraryView({
     return true;
   });
 
-  const downloadedSongsList: Song[] = offlineTracks.map((t) => t.song);
+  const activeOfflinePlaylistIds = new Set(offlinePlaylists.map((p) => p.playlistId));
+  const standaloneOfflineTracks = offlineTracks.filter(
+    (t) => t.pinned || !t.playlistIds.some((pid) => activeOfflinePlaylistIds.has(pid))
+  );
+  const downloadedSongsList: Song[] = standaloneOfflineTracks.map((t) => t.song);
+  const totalDownloadedItems = offlinePlaylists.length + standaloneOfflineTracks.length;
 
   return (
     <div className="space-y-5 sm:space-y-6 pb-8 sm:pb-10">
@@ -90,7 +95,11 @@ export function LibraryView({
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Your Library</h1>
           <p className="mt-0.5 text-xs sm:text-sm text-zinc-400">
-            Playlists, automated mixes, liked songs, and {offlineTracks.length} offline {offlineTracks.length === 1 ? 'track' : 'tracks'}.
+            Playlists, automated mixes, liked songs, and{' '}
+            {offlinePlaylists.length > 0 && standaloneOfflineTracks.length === 0
+              ? `${offlinePlaylists.length} offline ${offlinePlaylists.length === 1 ? 'playlist' : 'playlists'}`
+              : `${standaloneOfflineTracks.length} offline ${standaloneOfflineTracks.length === 1 ? 'track' : 'tracks'}`}
+            .
           </p>
         </div>
 
@@ -109,7 +118,7 @@ export function LibraryView({
         {(
           [
             { id: 'all', label: 'All' },
-            { id: 'downloaded', label: `Downloaded (${offlineTracks.length})` },
+            { id: 'downloaded', label: `Downloaded (${totalDownloadedItems})` },
             { id: 'spotify', label: 'Spotify' },
             { id: 'auto', label: 'Auto-Mixes' },
             { id: 'custom', label: 'Custom' },
@@ -145,12 +154,12 @@ export function LibraryView({
               <div>
                 <p className="text-sm font-bold text-white">Offline Storage</p>
                 <p className="text-xs text-zinc-400 font-mono-tabular">
-                  {offlinePlaylists.length} {offlinePlaylists.length === 1 ? 'playlist' : 'playlists'} · {offlineTracks.length} {offlineTracks.length === 1 ? 'song' : 'songs'} · {formatOfflineBytes(offlineTotalBytes)}
+                  {offlinePlaylists.length} {offlinePlaylists.length === 1 ? 'playlist' : 'playlists'} · {standaloneOfflineTracks.length} {standaloneOfflineTracks.length === 1 ? 'song' : 'songs'} · {formatOfflineBytes(offlineTotalBytes)}
                 </p>
               </div>
             </div>
 
-            {offlineTracks.length > 0 || offlinePlaylists.length > 0 ? (
+            {standaloneOfflineTracks.length > 0 || offlinePlaylists.length > 0 ? (
               <div className="flex items-center gap-2">
                 {confirmClearAll ? (
                   <>
@@ -244,25 +253,27 @@ export function LibraryView({
             </section>
           ) : null}
 
-          {/* Downloaded Tracks Section */}
-          <section className="space-y-3">
-            <h2 className="font-display text-lg font-bold text-white">Downloaded Songs</h2>
-            <TrackTable
-              songs={downloadedSongsList}
-              currentSongId={currentSongId}
-              isPlaying={isPlaying}
-              likedSongIds={likedSongIds}
-              isSongDownloaded={isSongDownloaded}
-              downloadingSongIds={downloadingSongIds}
-              deleteOfflineMode={true}
-              onDeleteOfflineSong={onDeleteOfflineSong}
-              onPlaySong={onPlaySong}
-              onToggleLike={onToggleLike}
-              onRequestAddToPlaylist={onRequestAddToPlaylist}
-              emptyTitle="No offline downloads yet"
-              emptyDescription="Tap Download on any playlist or the download icon next to a song to listen offline anytime."
-            />
-          </section>
+          {/* Downloaded Tracks Section (standalone downloaded songs only; playlist tracks stay inside Downloaded Playlists) */}
+          {downloadedSongsList.length > 0 || offlinePlaylists.length === 0 ? (
+            <section className="space-y-3">
+              <h2 className="font-display text-lg font-bold text-white">Downloaded Songs</h2>
+              <TrackTable
+                songs={downloadedSongsList}
+                currentSongId={currentSongId}
+                isPlaying={isPlaying}
+                likedSongIds={likedSongIds}
+                isSongDownloaded={isSongDownloaded}
+                downloadingSongIds={downloadingSongIds}
+                deleteOfflineMode={true}
+                onDeleteOfflineSong={onDeleteOfflineSong}
+                onPlaySong={onPlaySong}
+                onToggleLike={onToggleLike}
+                onRequestAddToPlaylist={onRequestAddToPlaylist}
+                emptyTitle="No offline downloads yet"
+                emptyDescription="Tap Download on any playlist or the download icon next to a song to listen offline anytime."
+              />
+            </section>
+          ) : null}
         </div>
       ) : filter === 'recent' ? (
         <TrackTable
@@ -312,7 +323,7 @@ export function LibraryView({
                 <div>
                   <p className="font-display text-lg sm:text-xl font-bold text-white">Offline Downloads</p>
                   <p className="text-xs text-emerald-100/85 mt-0.5 font-mono-tabular">
-                    {offlineTracks.length} {offlineTracks.length === 1 ? 'song' : 'songs'} · {offlinePlaylists.length} {offlinePlaylists.length === 1 ? 'playlist' : 'playlists'} · {formatOfflineBytes(offlineTotalBytes)}
+                    {offlinePlaylists.length} {offlinePlaylists.length === 1 ? 'playlist' : 'playlists'} · {standaloneOfflineTracks.length} {standaloneOfflineTracks.length === 1 ? 'song' : 'songs'} · {formatOfflineBytes(offlineTotalBytes)}
                   </p>
                 </div>
               </button>
