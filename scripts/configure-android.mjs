@@ -124,8 +124,6 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -186,29 +184,11 @@ public class IsaiMediaService extends Service {
 
     private MediaSession mediaSession;
     private NotificationManager notificationManager;
-    private AudioManager audioManager;
-    private AudioFocusRequest focusRequest;
-    private boolean pausedByAudioFocus = false;
     private boolean hasStartedForeground = false;
 
     private final ExecutorService artExecutor = Executors.newSingleThreadExecutor();
     private String loadedArtworkUrl = "";
     private Bitmap loadedArtworkBitmap = null;
-
-    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
-        if (focusChange == AudioManager.AUDIOFOCUS_LOSS
-                || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            if (lastIsPlaying) {
-                pausedByAudioFocus = true;
-                emitAction("pause", null);
-            }
-        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-            if (pausedByAudioFocus) {
-                pausedByAudioFocus = false;
-                emitAction("play", null);
-            }
-        }
-    };
 
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
@@ -326,7 +306,6 @@ public class IsaiMediaService extends Service {
         super.onCreate();
         runningInstance = this;
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -439,37 +418,8 @@ public class IsaiMediaService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void requestAudioFocusIfPlaying() {
-        if (audioManager == null) return;
-        if (lastIsPlaying) {
-            pausedByAudioFocus = false;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (focusRequest == null) {
-                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(
-                                    new AudioAttributes.Builder()
-                                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                            .build()
-                            )
-                            .setOnAudioFocusChangeListener(audioFocusListener)
-                            .build();
-                }
-                audioManager.requestAudioFocus(focusRequest);
-            } else {
-                audioManager.requestAudioFocus(
-                        audioFocusListener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN
-                );
-            }
-        }
-    }
-
     private void syncSessionAndNotification() {
         if (mediaSession == null) return;
-
-        requestAudioFocusIfPlaying();
 
         long actions = PlaybackState.ACTION_PLAY
                 | PlaybackState.ACTION_PAUSE
@@ -647,13 +597,6 @@ public class IsaiMediaService extends Service {
         try {
             unregisterReceiver(noisyReceiver);
         } catch (Exception ignored) {
-        }
-        if (audioManager != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                audioManager.abandonAudioFocusRequest(focusRequest);
-            } else {
-                audioManager.abandonAudioFocus(audioFocusListener);
-            }
         }
         if (mediaSession != null) {
             mediaSession.setActive(false);

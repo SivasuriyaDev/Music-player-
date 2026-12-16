@@ -385,6 +385,7 @@ export default function App() {
   const lastResumeWriteAtRef = useRef(0);
   const suppressAudioEventsRef = useRef(false);
   const suppressAudioTimerRef = useRef<number | null>(null);
+  const isTransitioningAudioRef = useRef(false);
   const lastPositionSyncAtRef = useRef(0);
   const lastMediaActionRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
 
@@ -399,7 +400,7 @@ export default function App() {
       suppressAudioTimerRef.current = window.setTimeout(() => {
         suppressAudioEventsRef.current = false;
         suppressAudioTimerRef.current = null;
-      }, 70);
+      }, 250);
     }
   }, []);
 
@@ -463,9 +464,37 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let timer: number | null = null;
     void checkPlaybackNotificationPermission().then((res) => {
       setNotificationPermission(res.state);
+      if (isNativeAndroidApp() && res.state === 'prompt' && !hasAskedNotifSessionRef.current) {
+        let alreadyAsked = false;
+        try {
+          alreadyAsked = window.localStorage.getItem(NOTIF_PROMPT_ASKED_KEY) === '1';
+        } catch {
+          alreadyAsked = false;
+        }
+        if (!alreadyAsked) {
+          timer = window.setTimeout(() => {
+            if (isPlayingRef.current || hasAskedNotifSessionRef.current) return;
+            hasAskedNotifSessionRef.current = true;
+            try {
+              window.localStorage.setItem(NOTIF_PROMPT_ASKED_KEY, '1');
+            } catch {
+              // Ignore storage restrictions
+            }
+            void requestPlaybackNotificationPermission().then((nextRes) => {
+              setNotificationPermission(nextRes.state);
+            });
+          }, 700);
+        }
+      }
     });
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
   }, []);
 
   const dismissNotificationBanner = useCallback(() => {
@@ -897,6 +926,7 @@ export default function App() {
     if (!audio || !resolvedCurrentSong) return;
 
     let cancelled = false;
+    isTransitioningAudioRef.current = true;
     setAudioError(null);
     const pendingResume = pendingResumeSeekRef.current;
     if (pendingResume && pendingResume.songId === resolvedCurrentSong.id) {
@@ -915,82 +945,10 @@ export default function App() {
       offlineCleanupRef.current = null;
     }
 
-    const startPlayback = async () => {
-      // 1. Offline IndexedDB storage ALWAYS takes priority (zero network calls!)
-      const offline = await getOfflineTrackPlayback(resolvedCurrentSong);
-      if (cancelled) {
-        offline?.cleanup();
-        return;
-      }
-
-      if (offline) {
-        offlineCleanupRef.current = offline.cleanup;
-
-        if (offline.kind === 'blob' && offline.objectUrl) {
-          runInternalAudioTransition(() => {
-            audio.src = offline.objectUrl!;
-            audio.load();
-          });
-          if (isPlayingRef.current) {
-            audio.play().catch((err) => {
-              if (err?.name === 'NotAllowedError') setIsPlaying(false);
-            });
-          }
-          return;
-        }
-
-        if (
-          offline.kind === 'hls' &&
-          offline.manifestUrl &&
-          offline.variantText &&
-          offline.segments &&
-          Hls.isSupported()
-        ) {
-          runInternalAudioTransition(() => {
-            audio.pause();
-            if (audio.hasAttribute('src')) {
-              audio.removeAttribute('src');
-              audio.load();
-            }
-          });
-          const OfflineLoader = createOfflineHlsLoaderClass({
-            variantText: offline.variantText,
-            segments: offline.segments,
-            keys: offline.keys ?? [],
-          });
-          const hls = new Hls({
-            enableWorker: false,
-            startLevel: -1,
-            loader: OfflineLoader,
-          });
-          hlsRef.current = hls;
-          hls.loadSource(offline.manifestUrl);
-          hls.attachMedia(audio);
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (cancelled) return;
-            applyPendingResumeSeek(audio);
-            if (isPlayingRef.current) {
-              audio.play().catch((err) => {
-                if (err?.name === 'NotAllowedError') setIsPlaying(false);
-              });
-            }
-          });
-          hls.on(Hls.Events.ERROR, (_event, data) => {
-            if (!data.fatal || cancelled) return;
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-              hls.recoverMediaError();
-              return;
-            }
-            hls.destroy();
-            if (hlsRef.current === hls) hlsRef.current = null;
-            setAudioError('Unable to play cached offline audio for this track.');
-          });
-          return;
-        }
-      }
-
-      // 2. Online Streaming Playback
+    const startOnlinePlayback = () => {
+      if (cancelled) return;
       if (!resolvedCurrentSong.streamUrl) {
+        isTransitioningAudioRef.current = false;
         runInternalAudioTransition(() => {
           audio.pause();
           if (audio.hasAttribute('src')) {
@@ -1026,11 +984,21 @@ export default function App() {
           if (cancelled) return;
           applyPendingResumeSeek(audio);
           if (isPlayingRef.current) {
-            audio.play().catch((err) => {
-              if (err?.name === 'NotAllowedError') {
-                setIsPlaying(false);
-              }
-            });
+            audio
+              .play()
+              .then(() => {
+                if (!cancelled) isTransitioningAudioRef.current = false;
+              })
+              .catch((err) => {
+                if (err?.name !== 'AbortError') {
+                  isTransitioningAudioRef.current = false;
+                }
+                if (err?.name === 'NotAllowedError') {
+                  setIsPlaying(false);
+                }
+              });
+          } else {
+            isTransitioningAudioRef.current = false;
           }
         });
         hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -1041,6 +1009,7 @@ export default function App() {
             return;
           }
 
+          isTransitioningAudioRef.current = false;
           hls.destroy();
           if (hlsRef.current === hls) {
             hlsRef.current = null;
@@ -1092,18 +1061,130 @@ export default function App() {
       }
 
       if (isPlayingRef.current) {
-        audio.play().catch((err) => {
-          if (err?.name === 'NotAllowedError') {
-            setIsPlaying(false);
-          }
-        });
+        audio
+          .play()
+          .then(() => {
+            if (!cancelled) isTransitioningAudioRef.current = false;
+          })
+          .catch((err) => {
+            if (err?.name !== 'AbortError') {
+              isTransitioningAudioRef.current = false;
+            }
+            if (err?.name === 'NotAllowedError') {
+              setIsPlaying(false);
+            }
+          });
+      } else {
+        isTransitioningAudioRef.current = false;
       }
     };
 
-    void startPlayback();
+    if (!currentSongIsOffline) {
+      startOnlinePlayback();
+    } else {
+      const startOfflinePlayback = async () => {
+        const offline = await getOfflineTrackPlayback(resolvedCurrentSong);
+        if (cancelled) {
+          offline?.cleanup();
+          return;
+        }
+
+        if (offline) {
+          offlineCleanupRef.current = offline.cleanup;
+
+          if (offline.kind === 'blob' && offline.objectUrl) {
+            runInternalAudioTransition(() => {
+              audio.src = offline.objectUrl!;
+              audio.load();
+            });
+            if (isPlayingRef.current) {
+              audio
+                .play()
+                .then(() => {
+                  if (!cancelled) isTransitioningAudioRef.current = false;
+                })
+                .catch((err) => {
+                  if (err?.name !== 'AbortError') {
+                    isTransitioningAudioRef.current = false;
+                  }
+                  if (err?.name === 'NotAllowedError') setIsPlaying(false);
+                });
+            } else {
+              isTransitioningAudioRef.current = false;
+            }
+            return;
+          }
+
+          if (
+            offline.kind === 'hls' &&
+            offline.manifestUrl &&
+            offline.variantText &&
+            offline.segments &&
+            Hls.isSupported()
+          ) {
+            runInternalAudioTransition(() => {
+              audio.pause();
+              if (audio.hasAttribute('src')) {
+                audio.removeAttribute('src');
+                audio.load();
+              }
+            });
+            const OfflineLoader = createOfflineHlsLoaderClass({
+              variantText: offline.variantText,
+              segments: offline.segments,
+              keys: offline.keys ?? [],
+            });
+            const hls = new Hls({
+              enableWorker: false,
+              startLevel: -1,
+              loader: OfflineLoader,
+            });
+            hlsRef.current = hls;
+            hls.loadSource(offline.manifestUrl);
+            hls.attachMedia(audio);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (cancelled) return;
+              applyPendingResumeSeek(audio);
+              if (isPlayingRef.current) {
+                audio
+                  .play()
+                  .then(() => {
+                    if (!cancelled) isTransitioningAudioRef.current = false;
+                  })
+                  .catch((err) => {
+                    if (err?.name !== 'AbortError') {
+                      isTransitioningAudioRef.current = false;
+                    }
+                    if (err?.name === 'NotAllowedError') setIsPlaying(false);
+                  });
+              } else {
+                isTransitioningAudioRef.current = false;
+              }
+            });
+            hls.on(Hls.Events.ERROR, (_event, data) => {
+              if (!data.fatal || cancelled) return;
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                hls.recoverMediaError();
+                return;
+              }
+              isTransitioningAudioRef.current = false;
+              hls.destroy();
+              if (hlsRef.current === hls) hlsRef.current = null;
+              setAudioError('Unable to play cached offline audio for this track.');
+            });
+            return;
+          }
+        }
+
+        startOnlinePlayback();
+      };
+
+      void startOfflinePlayback();
+    }
 
     return () => {
       cancelled = true;
+      isTransitioningAudioRef.current = false;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1128,6 +1209,7 @@ export default function App() {
     if (!audio || !resolvedCurrentSong) return;
 
     if (!resolvedCurrentSong.streamUrl && !currentSongIsOffline) {
+      isTransitioningAudioRef.current = false;
       runInternalAudioTransition(() => {
         audio.pause();
       });
@@ -1135,8 +1217,14 @@ export default function App() {
     }
 
     if (isPlaying) {
-      // If HLS.js is actively attaching & hasn't parsed manifest yet, let MANIFEST_PARSED start playback
+      // If startPlayback or HLS.js is actively attaching a new source, let it trigger audio.play()
+      if (isTransitioningAudioRef.current) {
+        return;
+      }
       if (hlsRef.current && audio.readyState === 0) {
+        return;
+      }
+      if (!hlsRef.current && !audio.currentSrc && !audio.src) {
         return;
       }
       audio.play().catch((err) => {
@@ -1147,6 +1235,7 @@ export default function App() {
         }
       });
     } else {
+      isTransitioningAudioRef.current = false;
       runInternalAudioTransition(() => {
         audio.pause();
       });
@@ -1895,7 +1984,6 @@ export default function App() {
 
   const handlePlaySong = useCallback(
     (song: Song, songQueue: Song[], sourcePlaylist?: PlayingPlaylistContext | null) => {
-      void ensureNotificationPermission(false);
       const resolved = resolveSingleSong(song) ?? song;
       const nextQueue = songQueue.length > 0 ? songQueue : [resolved];
 
@@ -1925,7 +2013,6 @@ export default function App() {
       prefetchNextTrack(resolved, nextQueue);
     },
     [
-      ensureNotificationPermission,
       resolvedCurrentSong,
       resolveSingleSong,
       isTrackPlayable,
@@ -1938,7 +2025,6 @@ export default function App() {
   const handlePlayPlaylist = useCallback(
     (playlist: Playlist, shuffle = false) => {
       if (playlist.songs.length === 0) return;
-      void ensureNotificationPermission(false);
       setPlayingPlaylist({ id: playlist.id, name: playlist.name, kind: 'playlist' });
 
       if (
@@ -1975,7 +2061,6 @@ export default function App() {
       prefetchNextTrack(firstTrack, list);
     },
     [
-      ensureNotificationPermission,
       resolvedCurrentSong,
       isTrackPlayable,
       resolveSongsWithCache,
@@ -2053,7 +2138,6 @@ export default function App() {
 
   const handleTogglePlayCurrent = useCallback(() => {
     if (!resolvedCurrentSong) return;
-    void ensureNotificationPermission(false);
     if (!isTrackPlayable(resolvedCurrentSong)) {
       void resolveAndPlaySong(resolvedCurrentSong, resolvedQueue, { autoAdvanceOnMiss: true });
       return;
@@ -2063,7 +2147,6 @@ export default function App() {
     }
     setIsPlaying((p) => !p);
   }, [
-    ensureNotificationPermission,
     resolvedCurrentSong,
     resolvedQueue,
     isTrackPlayable,
@@ -2781,6 +2864,9 @@ export default function App() {
         onPlay={() => {
           const el = audioRef.current;
           if (el) {
+            if (el.readyState >= 2) {
+              isTransitioningAudioRef.current = false;
+            }
             applyPendingResumeSeek(el);
             syncMediaSessionPosition(el);
             const activeSong = resolvedCurrentSongRef.current;
@@ -2796,17 +2882,39 @@ export default function App() {
               });
             }
           }
-          if (!suppressAudioEventsRef.current && !isPlayingRef.current) {
+          if (!suppressAudioEventsRef.current && !isTransitioningAudioRef.current && !isPlayingRef.current) {
             setIsPlaying(true);
+          }
+        }}
+        onPlaying={() => {
+          isTransitioningAudioRef.current = false;
+          setAudioError(null);
+          const el = audioRef.current;
+          if (el) {
+            applyPendingResumeSeek(el);
+            syncMediaSessionPosition(el);
+            const activeSong = resolvedCurrentSongRef.current;
+            if (activeSong) {
+              void syncNativePlaybackNotification({
+                title: activeSong.title,
+                artist: activeSong.artist || 'Tamil Hits',
+                album: activeSong.album || playingPlaylistRef.current?.name || 'IsaiStream',
+                artworkUrl: activeSong.imageUrl || undefined,
+                isPlaying: true,
+                positionSec: el.currentTime,
+                durationSec: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : durationRef.current,
+              });
+            }
           }
         }}
         onPause={() => {
           const el = audioRef.current;
+          const transitioning = suppressAudioEventsRef.current || isTransitioningAudioRef.current;
           if (el) {
             persistPlaybackSnapshot(el.currentTime);
             syncMediaSessionPosition(el);
             const activeSong = resolvedCurrentSongRef.current;
-            if (activeSong) {
+            if (activeSong && !transitioning) {
               void syncNativePlaybackNotification({
                 title: activeSong.title,
                 artist: activeSong.artist || 'Tamil Hits',
@@ -2818,12 +2926,20 @@ export default function App() {
               });
             }
           }
-          if (!suppressAudioEventsRef.current && el && !el.ended && isPlayingRef.current) {
+          if (
+            !transitioning &&
+            el &&
+            !el.ended &&
+            !el.error &&
+            el.readyState >= 2 &&
+            isPlayingRef.current
+          ) {
             setIsPlaying(false);
           }
         }}
         onEnded={handleAudioEnded}
         onError={() => {
+          isTransitioningAudioRef.current = false;
           if (hlsRef.current || currentSongIsOffline) return;
           if (resolvedCurrentSong && resolvedCurrentSong.streamUrl) {
             setAudioError('Refreshing audio stream...');
