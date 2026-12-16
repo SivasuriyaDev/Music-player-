@@ -2025,8 +2025,15 @@ export default function App() {
             </div>
           </header>
 
-          {/* Scrollable Main Content */}
-          <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-4 sm:px-6 pt-4 sm:pt-6">
+          {/* Main Content (non-scrolling stage when viewing player, scrollable otherwise) */}
+          <main
+            ref={mainScrollRef}
+            className={
+              activeView === 'player'
+                ? 'flex-1 min-h-0 overflow-hidden px-3 sm:px-6 py-3 sm:py-4'
+                : 'flex-1 overflow-y-auto px-4 sm:px-6 pt-4 sm:pt-6'
+            }
+          >
             {autoError && activeView === 'home' ? (
               <div className="mb-5 rounded-xl border border-amber-500/30 bg-amber-950/30 px-4 py-3 flex items-center justify-between gap-4 text-sm text-amber-200">
                 <span>{autoError}</span>
@@ -2142,6 +2149,7 @@ export default function App() {
                 onSelectArtist={handleSelectArtist}
                 onPlaySong={handlePlaySong}
                 onOpenFullScreen={() => setFullScreenOpen(true)}
+                onMinimize={() => (canGoBack ? handleGoBack() : handleNavigate('home'))}
                 onBrowseHome={() => handleNavigate('home')}
               />
             ) : null}
@@ -2371,6 +2379,11 @@ export default function App() {
         duration={duration}
         volume={volume}
         muted={muted}
+        audioError={audioError}
+        queue={resolvedQueue}
+        recentlyPlayed={resolvedRecentlyPlayed}
+        likedSongIds={likedSongIds}
+        isSongDownloaded={isSongDownloaded}
         onClose={() => setFullScreenOpen(false)}
         onTogglePlay={handleTogglePlayCurrent}
         onNext={handleNext}
@@ -2384,6 +2397,8 @@ export default function App() {
         onChangeVolume={handleChangeVolume}
         onToggleMute={handleToggleMute}
         onSelectArtist={handleSelectArtist}
+        onPlaySong={handlePlaySong}
+        onRequestAddToPlaylist={(s) => setSongToAdd(s)}
       />
 
       {/* Toast Notification */}

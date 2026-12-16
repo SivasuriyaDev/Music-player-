@@ -99,15 +99,31 @@ export function PlayerBar({
 
   return (
     <>
-      {/* Mobile Floating Mini-Player Card */}
+      {/* Mobile Floating Mini-Player Card (Tap or Swipe Up to Expand Full Page) */}
       {currentSong && !playerPageActive ? (
         <div className="lg:hidden shrink-0 px-2 pb-1.5 pt-0.5 bg-gradient-to-t from-black via-black/95 to-transparent z-30">
-          <div className="relative rounded-xl bg-[#242426] border border-white/[0.08] shadow-2xl overflow-hidden">
+          <div
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (t) {
+                e.currentTarget.dataset.touchY = String(t.clientY);
+              }
+            }}
+            onTouchEnd={(e) => {
+              const startY = Number(e.currentTarget.dataset.touchY || '0');
+              const endY = e.changedTouches[0]?.clientY ?? startY;
+              delete e.currentTarget.dataset.touchY;
+              if (startY - endY > 32) {
+                onOpenFullScreen();
+              }
+            }}
+            className="relative rounded-xl bg-[#242426] border border-white/[0.08] shadow-2xl overflow-hidden"
+          >
             <div className="flex items-center gap-2.5 px-2.5 py-2">
               <button
                 type="button"
-                onClick={onOpenPlayerPage}
-                aria-label={`Open Now Playing for ${currentSong.title}`}
+                onClick={onOpenFullScreen}
+                aria-label={`Expand full Now Playing screen for ${currentSong.title}`}
                 className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
               >
                 <CoverArt
