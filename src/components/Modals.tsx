@@ -1,6 +1,7 @@
 import { Plus, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import type { AutoPlaylistRule, Playlist, Song } from '../types/music';
+import { fallbackGenerateAutoPlaylist } from '../utils/mobileApiFallback';
 import { readJsonSafe, resolveApiUrl } from '../utils/safeFetchJson';
 
 interface AutoPlaylistModalProps {
@@ -25,18 +26,19 @@ export function AutoPlaylistModal({ open, onClose, onGenerated }: AutoPlaylistMo
     e.preventDefault();
     setLoading(true);
     setError(null);
+    const payload = {
+      name: name.trim() || undefined,
+      composer: composer === 'Any' ? undefined : composer,
+      mood,
+      era,
+      query: query.trim() || undefined,
+      limit,
+    };
     try {
       const res = await fetch(resolveApiUrl('/api/tamil/playlists/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim() || undefined,
-          composer: composer === 'Any' ? undefined : composer,
-          mood,
-          era,
-          query: query.trim() || undefined,
-          limit,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error('Failed to generate Tamil auto-playlist.');
       const data = await readJsonSafe<{ playlist: Playlist }>(res);
@@ -45,7 +47,15 @@ export function AutoPlaylistModal({ open, onClose, onGenerated }: AutoPlaylistMo
       setQuery('');
       onClose();
     } catch {
-      setError('Could not generate auto-playlist right now. Please try again.');
+      try {
+        const playlist = await fallbackGenerateAutoPlaylist(payload);
+        onGenerated(playlist);
+        setName('');
+        setQuery('');
+        onClose();
+      } catch {
+        setError('Could not generate auto-playlist right now. Please try again.');
+      }
     } finally {
       setLoading(false);
     }

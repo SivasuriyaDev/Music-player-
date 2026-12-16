@@ -1,5 +1,6 @@
 import Hls, { type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from 'hls.js';
 import type { Playlist, Song } from '../types/music';
+import { fetchNativeBinaryBlob, isNativeMobileRuntime } from './mobileApiFallback';
 import { resolveApiUrl } from './safeFetchJson';
 
 const DB_NAME = 'isaistream_offline_v1';
@@ -277,6 +278,10 @@ async function fetchDirectAudioBlob(streamUrl: string, signal?: AbortSignal): Pr
   } catch (err) {
     if (signal?.aborted) throw err;
     if (/^https:\/\//i.test(streamUrl)) {
+      if (isNativeMobileRuntime()) {
+        const nativeBlob = await fetchNativeBinaryBlob(streamUrl);
+        if (nativeBlob) return nativeBlob;
+      }
       const proxyUrl = resolveApiUrl(`/api/tamil/offline-audio?url=${encodeURIComponent(streamUrl)}`);
       return await tryFetch(proxyUrl);
     }

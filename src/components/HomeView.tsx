@@ -4,6 +4,7 @@ import type { Playlist, Song, SpotifyDirectoryItem } from '../types/music';
 import { formatOfflineBytes } from '../utils/offlineStore';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
+import tamilTrendingHero from '../assets/images/tamil_trending_hero_1797350806867.jpg';
 
 export type HomeTab = 'all' | 'playlists' | 'composers' | 'moods';
 
@@ -130,7 +131,7 @@ export function HomeView({
       {homeTab === 'all' ? (
         <section className="hidden sm:flex relative rounded-2xl overflow-hidden border border-white/10 bg-zinc-900 min-h-[250px] flex-col justify-end">
           <img
-            src="/src/assets/images/tamil_trending_hero_1797350806867.jpg"
+            src={tamilTrendingHero}
             alt="Tamil music studio mixing console"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover"

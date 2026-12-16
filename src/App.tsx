@@ -48,6 +48,16 @@ import {
   type OfflineSnapshot,
   type PlaylistDownloadProgress,
 } from './utils/offlineStore';
+import {
+  fallbackGenerateAutoPlaylist,
+  fallbackGetArtistProfile,
+  fallbackGetAutoPlaylists,
+  fallbackGetSpotifyDirectory,
+  fallbackLoadSpotifyDirectoryPlaylist,
+  fallbackResolvePlaylistBatch,
+  fallbackResolveSongAudio,
+  fallbackSearchTamilSongs,
+} from './utils/mobileApiFallback';
 import { readJsonSafe, resolveApiUrl } from './utils/safeFetchJson';
 import {
   formatTotalPlaylistDuration,
@@ -459,39 +469,21 @@ export default function App() {
   }, [resolvedAudioBindings]);
 
   const fetchResolvedAudioForSong = useCallback(async (song: Song, forceRefresh = false) => {
-    try {
-      const res = await fetch(resolveApiUrl('/api/tamil/resolve-audio'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: song.title,
-          artist: song.artist,
-          album: song.album,
-          forceRefresh,
-        }),
-      });
-      if (!res.ok) return { binding: null };
-      const data = await readJsonSafe<{
-        found?: boolean;
-        playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
-        streamUrl?: string | null;
-        isHls?: boolean;
-        durationSec?: number | null;
-        audioFormat?: string | null;
-        artwork?: string | null;
-      }>(res);
-      if (!data.found) {
-        return { binding: null };
-      }
-
+    const buildBindingFromResolution = (data: {
+      found?: boolean;
+      playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
+      streamUrl?: string | null;
+      isHls?: boolean;
+      durationSec?: number | null;
+      audioFormat?: string | null;
+      artwork?: string | null;
+    }): SavedStreamBinding | null => {
+      if (!data.found) return null;
       const hasDirectStream =
         Boolean(data.streamUrl) &&
         !isPreviewStreamUrl(data.streamUrl) &&
         !isBrokenPlaceholderUrl(data.streamUrl);
-
-      if (!hasDirectStream) {
-        return { binding: null };
-      }
+      if (!hasDirectStream) return null;
 
       const isGaana =
         data.playbackType === 'gaana-hls' ||
@@ -504,7 +496,7 @@ export default function App() {
           ? 'jiosaavn-aac'
           : 'direct-audio';
 
-      const binding: SavedStreamBinding = {
+      return {
         playbackType: resolvedPlaybackType,
         streamUrl: data.streamUrl!,
         isHls: isGaana,
@@ -517,17 +509,59 @@ export default function App() {
         artist: song.artist,
         savedAt: new Date().toISOString(),
       };
+    };
 
-      const trackKey = buildClientTrackKey(song.title, song.artist);
-      setResolvedAudioBindings((prev) => ({
-        ...prev,
-        [song.id]: binding,
-        ...(trackKey ? { [trackKey]: binding } : {}),
-      }));
-      return { binding };
+    let binding: SavedStreamBinding | null = null;
+    try {
+      const res = await fetch(resolveApiUrl('/api/tamil/resolve-audio'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+          forceRefresh,
+        }),
+      });
+      if (res.ok) {
+        const data = await readJsonSafe<{
+          found?: boolean;
+          playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
+          streamUrl?: string | null;
+          isHls?: boolean;
+          durationSec?: number | null;
+          audioFormat?: string | null;
+          artwork?: string | null;
+        }>(res);
+        binding = buildBindingFromResolution(data);
+      }
     } catch {
-      return { binding: null };
+      // Fall back to direct mobile resolver below
     }
+
+    if (!binding) {
+      try {
+        const fbData = await fallbackResolveSongAudio({
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+          forceRefresh,
+        });
+        binding = buildBindingFromResolution(fbData);
+      } catch {
+        // Ignore resolver miss
+      }
+    }
+
+    if (!binding) return { binding: null };
+
+    const trackKey = buildClientTrackKey(song.title, song.artist);
+    setResolvedAudioBindings((prev) => ({
+      ...prev,
+      [song.id]: binding,
+      ...(trackKey ? { [trackKey]: binding } : {}),
+    }));
+    return { binding };
   }, []);
 
   // Sync HTML5 <audio> & HLS.js + Offline IndexedDB Playback Engine
@@ -809,18 +843,29 @@ export default function App() {
       const res = await fetch(resolveApiUrl(`/api/tamil/playlists/auto${refresh ? '?refresh=1' : ''}`));
       if (!res.ok) throw new Error('Failed to fetch Tamil auto-playlists');
       const data = await readJsonSafe<{ playlists: Playlist[]; featuredSongs: Song[] }>(res);
+      if (!Array.isArray(data.playlists) || data.playlists.length === 0) {
+        throw new Error('Empty auto-playlists response');
+      }
       setAutoPlaylists(data.playlists);
       setFeaturedSongs(data.featuredSongs);
       setQueue((prev) => (prev.length === 0 ? data.featuredSongs : prev));
       setCurrentSong((prev) => prev ?? data.featuredSongs[0] ?? null);
     } catch {
-      const offlineSnap = await listOfflineSnapshot();
-      if (offlineSnap.playlists.length > 0 || offlineSnap.tracks.length > 0) {
-        const offlineSongs = offlineSnap.tracks.map((t) => t.song);
-        setQueue((prev) => (prev.length === 0 ? offlineSongs : prev));
-        setCurrentSong((prev) => prev ?? offlineSongs[0] ?? null);
-      } else {
-        setAutoError('Unable to load Tamil playlists. Check your connection and retry.');
+      try {
+        const fbData = await fallbackGetAutoPlaylists(refresh);
+        setAutoPlaylists(fbData.playlists);
+        setFeaturedSongs(fbData.featuredSongs);
+        setQueue((prev) => (prev.length === 0 ? fbData.featuredSongs : prev));
+        setCurrentSong((prev) => prev ?? fbData.featuredSongs[0] ?? null);
+      } catch {
+        const offlineSnap = await listOfflineSnapshot();
+        if (offlineSnap.playlists.length > 0 || offlineSnap.tracks.length > 0) {
+          const offlineSongs = offlineSnap.tracks.map((t) => t.song);
+          setQueue((prev) => (prev.length === 0 ? offlineSongs : prev));
+          setCurrentSong((prev) => prev ?? offlineSongs[0] ?? null);
+        } else {
+          setAutoError('Unable to load Tamil playlists. Check your connection and retry.');
+        }
       }
     } finally {
       setAutoLoading(false);
@@ -830,11 +875,12 @@ export default function App() {
   const fetchSpotifyDirectory = useCallback(async () => {
     try {
       const res = await fetch(resolveApiUrl('/api/spotify/directory'));
-      if (!res.ok) return;
+      if (!res.ok) throw new Error('Directory unavailable');
       const data = await readJsonSafe<{ items?: SpotifyDirectoryItem[] }>(res);
-      setSpotifyDirectory(data.items ?? []);
+      const items = data.items ?? [];
+      setSpotifyDirectory(items.length > 0 ? items : fallbackGetSpotifyDirectory());
     } catch {
-      // Non-blocking fallback when offline
+      setSpotifyDirectory(fallbackGetSpotifyDirectory());
     }
   }, []);
 
@@ -944,7 +990,12 @@ export default function App() {
       const data = await readJsonSafe<{ songs: Song[] }>(res);
       setSearchResults(data.songs);
     } catch {
-      setSearchError('Could not complete Tamil song search. Please try again.');
+      try {
+        const fbSongs = await fallbackSearchTamilSongs(clean, 28);
+        setSearchResults(fbSongs);
+      } catch {
+        setSearchError('Could not complete Tamil song search. Please try again.');
+      }
     } finally {
       setSearchLoading(false);
     }
@@ -959,7 +1010,12 @@ export default function App() {
         const data = await readJsonSafe<ArtistProfileData>(res);
         setArtistProfile(data);
       } catch {
-        showToast(`Unable to load tracks for ${clean}`);
+        try {
+          const fbProfile = await fallbackGetArtistProfile(clean);
+          setArtistProfile(fbProfile);
+        } catch {
+          showToast(`Unable to load tracks for ${clean}`);
+        }
       } finally {
         setArtistLoading(false);
       }
@@ -1031,6 +1087,19 @@ export default function App() {
 
       for (let i = 0; i < pending.length; i += 15) {
         const chunk = pending.slice(i, i + 15);
+        let resolvedMap: Record<
+          string,
+          {
+            found?: boolean;
+            playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
+            streamUrl?: string | null;
+            isHls?: boolean;
+            durationSec?: number | null;
+            audioFormat?: string | null;
+            artwork?: string | null;
+          }
+        > = {};
+
         try {
           const res = await fetch(resolveApiUrl('/api/tamil/playlists/resolve-all'), {
             method: 'POST',
@@ -1044,59 +1113,54 @@ export default function App() {
               })),
             }),
           });
-          if (!res.ok) continue;
-          const data = await readJsonSafe<{
-            resolved?: Record<
-              string,
-              {
-                found?: boolean;
-                playbackType?: 'direct-audio' | 'gaana-hls' | 'jiosaavn-aac' | null;
-                streamUrl?: string | null;
-                isHls?: boolean;
-                durationSec?: number | null;
-                audioFormat?: string | null;
-                artwork?: string | null;
-              }
-            >;
-          }>(res);
-          const resolvedMap = data.resolved ?? {};
-          const songLookup = new Map(chunk.map((s) => [s.id, s]));
-
-          for (const [songId, r] of Object.entries(resolvedMap)) {
-            if (!r?.found) continue;
-            const hasDirect =
-              Boolean(r.streamUrl) &&
-              !isPreviewStreamUrl(r.streamUrl) &&
-              !isBrokenPlaceholderUrl(r.streamUrl);
-            if (!hasDirect) continue;
-
-            const isGaana =
-              r.playbackType === 'gaana-hls' ||
-              Boolean(r.isHls) ||
-              Boolean(r.streamUrl?.includes('/api/tamil/gaana-hls'));
-            const isJioSaavn = !isGaana && r.playbackType === 'jiosaavn-aac';
-            const songMeta = songLookup.get(songId);
-            const binding: SavedStreamBinding = {
-              playbackType: isGaana ? 'gaana-hls' : isJioSaavn ? 'jiosaavn-aac' : 'direct-audio',
-              streamUrl: r.streamUrl!,
-              isHls: isGaana,
-              durationSec: typeof r.durationSec === 'number' ? r.durationSec : undefined,
-              sourceLabel: 'High Quality Audio',
-              bitrateLabel: r.audioFormat || '320 kbps AAC',
-              imageUrl: r.artwork || undefined,
-              isPreview: false,
-              title: songMeta?.title,
-              artist: songMeta?.artist,
-              savedAt: new Date().toISOString(),
-            };
-            nextEntries[songId] = binding;
-            const trackKey = buildClientTrackKey(songMeta?.title, songMeta?.artist);
-            if (trackKey) {
-              nextEntries[trackKey] = binding;
-            }
+          if (res.ok) {
+            const data = await readJsonSafe<{ resolved?: typeof resolvedMap }>(res);
+            resolvedMap = data.resolved ?? {};
+          } else {
+            resolvedMap = await fallbackResolvePlaylistBatch(chunk);
           }
         } catch {
-          // Continue chunking cleanly
+          try {
+            resolvedMap = await fallbackResolvePlaylistBatch(chunk);
+          } catch {
+            resolvedMap = {};
+          }
+        }
+
+        const songLookup = new Map(chunk.map((s) => [s.id, s]));
+
+        for (const [songId, r] of Object.entries(resolvedMap)) {
+          if (!r?.found) continue;
+          const hasDirect =
+            Boolean(r.streamUrl) &&
+            !isPreviewStreamUrl(r.streamUrl) &&
+            !isBrokenPlaceholderUrl(r.streamUrl);
+          if (!hasDirect) continue;
+
+          const isGaana =
+            r.playbackType === 'gaana-hls' ||
+            Boolean(r.isHls) ||
+            Boolean(r.streamUrl?.includes('/api/tamil/gaana-hls'));
+          const isJioSaavn = !isGaana && r.playbackType === 'jiosaavn-aac';
+          const songMeta = songLookup.get(songId);
+          const binding: SavedStreamBinding = {
+            playbackType: isGaana ? 'gaana-hls' : isJioSaavn ? 'jiosaavn-aac' : 'direct-audio',
+            streamUrl: r.streamUrl!,
+            isHls: isGaana,
+            durationSec: typeof r.durationSec === 'number' ? r.durationSec : undefined,
+            sourceLabel: 'High Quality Audio',
+            bitrateLabel: r.audioFormat || '320 kbps AAC',
+            imageUrl: r.artwork || undefined,
+            isPreview: false,
+            title: songMeta?.title,
+            artist: songMeta?.artist,
+            savedAt: new Date().toISOString(),
+          };
+          nextEntries[songId] = binding;
+          const trackKey = buildClientTrackKey(songMeta?.title, songMeta?.artist);
+          if (trackKey) {
+            nextEntries[trackKey] = binding;
+          }
         }
       }
 
@@ -1585,12 +1649,30 @@ export default function App() {
 
       setLoadingDirectoryId(item.id);
       try {
-        const res = await fetch(resolveApiUrl(`/api/spotify/directory/${encodeURIComponent(item.id)}`));
-        if (!res.ok) throw new Error('Unable to load Spotify Tamil playlist');
-        const data = await readJsonSafe<{ playlist: Playlist }>(res);
-        setDirectoryPlaylists((prev) => [data.playlist, ...prev.filter((p) => p.id !== data.playlist.id)]);
-        pushNav({ view: 'playlist', playlistId: data.playlist.id });
-        showToast(`Loaded "${data.playlist.name}" (${data.playlist.songs.length} Tamil tracks)`);
+        let loadedPlaylist: Playlist | null = null;
+        try {
+          const res = await fetch(resolveApiUrl(`/api/spotify/directory/${encodeURIComponent(item.id)}`));
+          if (res.ok) {
+            const data = await readJsonSafe<{ playlist: Playlist }>(res);
+            loadedPlaylist = data.playlist;
+          }
+        } catch {
+          // Fall back to mobile/client resolver below
+        }
+
+        if (!loadedPlaylist) {
+          loadedPlaylist = await fallbackLoadSpotifyDirectoryPlaylist(item.id);
+        }
+        if (!loadedPlaylist) {
+          throw new Error('Unable to load Spotify Tamil playlist');
+        }
+
+        setDirectoryPlaylists((prev) => [
+          loadedPlaylist!,
+          ...prev.filter((p) => p.id !== loadedPlaylist!.id),
+        ]);
+        pushNav({ view: 'playlist', playlistId: loadedPlaylist.id });
+        showToast(`Loaded "${loadedPlaylist.name}" (${loadedPlaylist.songs.length} Tamil tracks)`);
       } catch {
         showToast(`Could not load "${item.name}". Please try again.`);
       } finally {
@@ -1688,22 +1770,37 @@ export default function App() {
     if (!playlist.autoRule) return;
     setRefreshingPlaylistId(playlist.id);
     try {
-      const res = await fetch(resolveApiUrl('/api/tamil/playlists/generate'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let updatedSongs: Song[] | null = null;
+      try {
+        const res = await fetch(resolveApiUrl('/api/tamil/playlists/generate'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: playlist.name,
+            ...playlist.autoRule,
+          }),
+        });
+        if (res.ok) {
+          const data = await readJsonSafe<{ playlist: Playlist }>(res);
+          updatedSongs = data.playlist.songs;
+        }
+      } catch {
+        // Fall back to client generator below
+      }
+
+      if (!updatedSongs) {
+        const fb = await fallbackGenerateAutoPlaylist({
           name: playlist.name,
           ...playlist.autoRule,
-        }),
-      });
-      if (!res.ok) throw new Error('Refresh failed');
-      const data = await readJsonSafe<{ playlist: Playlist }>(res);
-      const updatedSongs = data.playlist.songs;
+        });
+        updatedSongs = fb.songs;
+      }
+
       setAutoPlaylists((prev) =>
-        prev.map((p) => (p.id === playlist.id ? { ...p, songs: updatedSongs } : p))
+        prev.map((p) => (p.id === playlist.id ? { ...p, songs: updatedSongs! } : p))
       );
       setCustomPlaylists((prev) =>
-        prev.map((p) => (p.id === playlist.id ? { ...p, songs: updatedSongs } : p))
+        prev.map((p) => (p.id === playlist.id ? { ...p, songs: updatedSongs! } : p))
       );
       showToast(`Regenerated "${playlist.name}" (${updatedSongs.length} Tamil tracks)`);
     } catch {

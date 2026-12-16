@@ -1,6 +1,10 @@
 import { ExternalLink, Link2, Loader2, Play, Search, Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Playlist, SpotifyDirectoryItem, SpotifySearchResult } from '../types/music';
+import {
+  fallbackMatchSpotifyPlaylist,
+  fallbackSearchPublicSpotifyPlaylists,
+} from '../utils/mobileApiFallback';
 import { readJsonSafe, resolveApiUrl } from '../utils/safeFetchJson';
 import { sanitizeHttpUrl } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
@@ -79,8 +83,21 @@ export function SpotifyDirectoryView({
       if (!resultId) {
         setMatcherInput('');
       }
-    } catch (err) {
-      setMatchError(err instanceof Error ? err.message : 'Unable to load playlist right now.');
+    } catch {
+      try {
+        const fb = await fallbackMatchSpotifyPlaylist(input);
+        onMatchedPlaylist(
+          fb.playlist,
+          `Loaded ${fb.matchedCount} Tamil tracks from "${fb.playlist.name}"`
+        );
+        if (!resultId) {
+          setMatcherInput('');
+        }
+      } catch (fallbackErr) {
+        setMatchError(
+          fallbackErr instanceof Error ? fallbackErr.message : 'Unable to load playlist right now.'
+        );
+      }
     } finally {
       setMatching(false);
       setImportingId(null);
@@ -103,8 +120,12 @@ export function SpotifyDirectoryView({
       if ((data.results ?? []).length === 0) {
         setMatchError(`No public Spotify playlists found for "${clean}". Try Auto-Build Mix instead.`);
       }
-    } catch (err) {
-      setMatchError(err instanceof Error ? err.message : 'Could not search Spotify playlists.');
+    } catch {
+      const fbResults = await fallbackSearchPublicSpotifyPlaylists(clean);
+      setLiveResults(fbResults);
+      if (fbResults.length === 0) {
+        setMatchError(`No Spotify Tamil playlists matched "${clean}". Try Auto-Build Mix instead.`);
+      }
     } finally {
       setSearchingSpotify(false);
     }
