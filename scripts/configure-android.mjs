@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -6,6 +7,8 @@ const androidDir = path.join(rootDir, 'android');
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
 const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
 const gradlewPath = path.join(androidDir, 'gradlew');
+const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+const sourceLogoPng = path.join(rootDir, 'public', 'app-icon.png');
 
 if (!fs.existsSync(androidDir)) {
   console.error('Android project folder not found. Run "npx cap add android" first.');
@@ -42,7 +45,78 @@ if (fs.existsSync(manifestPath)) {
   console.log('Updated AndroidManifest.xml');
 }
 
-// 2. Configure versionCode, versionName, and optional release signing in app/build.gradle
+// 2. Configure Android Launcher Icon & Adaptive Background from public/app-icon.png
+if (fs.existsSync(sourceLogoPng) && fs.existsSync(resDir)) {
+  const bgColorXmlPath = path.join(resDir, 'values', 'ic_launcher_background.xml');
+  if (fs.existsSync(bgColorXmlPath)) {
+    fs.writeFileSync(
+      bgColorXmlPath,
+      '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#09090B</color>\n</resources>\n',
+      'utf8'
+    );
+  }
+
+  const hasConvert = (() => {
+    try {
+      execFileSync('convert', ['-version'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  const writeResizedPng = (destPath, size, isAdaptiveForeground = false) => {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    if (hasConvert) {
+      try {
+        if (isAdaptiveForeground) {
+          const innerSize = Math.round(size * 0.68);
+          execFileSync(
+            'convert',
+            [
+              sourceLogoPng,
+              '-resize',
+              `${innerSize}x${innerSize}`,
+              '-gravity',
+              'center',
+              '-background',
+              '#09090B',
+              '-extent',
+              `${size}x${size}`,
+              destPath,
+            ],
+            { stdio: 'ignore' }
+          );
+        } else {
+          execFileSync('convert', [sourceLogoPng, '-resize', `${size}x${size}`, destPath], {
+            stdio: 'ignore',
+          });
+        }
+        return;
+      } catch {
+        // Fallback to direct valid PNG copy
+      }
+    }
+    fs.copyFileSync(sourceLogoPng, destPath);
+  };
+
+  const densities = [
+    { dir: 'mipmap-mdpi', iconPx: 48, fgPx: 108 },
+    { dir: 'mipmap-hdpi', iconPx: 72, fgPx: 162 },
+    { dir: 'mipmap-xhdpi', iconPx: 96, fgPx: 216 },
+    { dir: 'mipmap-xxhdpi', iconPx: 144, fgPx: 324 },
+    { dir: 'mipmap-xxxhdpi', iconPx: 192, fgPx: 432 },
+  ];
+
+  for (const d of densities) {
+    writeResizedPng(path.join(resDir, d.dir, 'ic_launcher.png'), d.iconPx, false);
+    writeResizedPng(path.join(resDir, d.dir, 'ic_launcher_round.png'), d.iconPx, false);
+    writeResizedPng(path.join(resDir, d.dir, 'ic_launcher_foreground.png'), d.fgPx, true);
+  }
+  console.log('Configured IsaiStream Android launcher icons');
+}
+
+// 3. Configure versionCode, versionName, and optional release signing in app/build.gradle
 if (fs.existsSync(appBuildGradlePath)) {
   let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
   const runNum = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10);
@@ -87,7 +161,7 @@ if (fs.existsSync(appBuildGradlePath)) {
   console.log(`Updated app/build.gradle (versionCode=${safeRunNum}, versionName=1.0.${safeRunNum})`);
 }
 
-// 3. Ensure gradlew is executable on Linux CI runners
+// 4. Ensure gradlew is executable on Linux CI runners
 if (fs.existsSync(gradlewPath)) {
   fs.chmodSync(gradlewPath, 0o755);
   console.log('Marked android/gradlew executable');

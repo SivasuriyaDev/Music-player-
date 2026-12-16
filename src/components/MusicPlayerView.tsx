@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Disc3,
   Heart,
   ListMusic,
   ListPlus,
@@ -23,6 +22,7 @@ import { useState } from 'react';
 import type { RepeatMode, Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
+import appLogo from '../assets/images/isaistream_app_logo_1797443898962.jpg';
 
 interface MusicPlayerViewProps {
   currentSong: Song | null;
@@ -103,9 +103,11 @@ export function MusicPlayerView({
   if (!currentSong) {
     return (
       <div className="h-full min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
-        <div className="w-20 h-20 rounded-full bg-[#242424] flex items-center justify-center mb-5">
-          <Disc3 className="w-10 h-10 text-[#1DB954]" />
-        </div>
+        <img
+          src={appLogo}
+          alt="IsaiStream logo"
+          className="w-20 h-20 rounded-2xl object-cover shadow-2xl ring-1 ring-white/15 mb-5"
+        />
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Now Playing</h1>
         <p className="mt-2 text-sm text-zinc-400 max-w-md">
           Select any Tamil song or playlist to start playing and manage your Up Next queue.

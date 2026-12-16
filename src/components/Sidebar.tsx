@@ -1,6 +1,5 @@
 import {
   ArrowDownCircle,
-  Disc3,
   Heart,
   Home,
   Library,
@@ -14,6 +13,7 @@ import {
 import type { ActiveView, Playlist } from '../types/music';
 import { formatOfflineBytes } from '../utils/offlineStore';
 import { CoverArt } from './CoverArt';
+import appLogo from '../assets/images/isaistream_app_logo_1797443898962.jpg';
 
 interface SidebarProps {
   activeView: ActiveView;
@@ -66,9 +66,11 @@ export function Sidebar({
             }}
             className="flex items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-[#1DB954] rounded-md"
           >
-            <span className="w-7 h-7 rounded-full bg-[#1DB954] text-black flex items-center justify-center shrink-0">
-              <Disc3 className="w-4 h-4" />
-            </span>
+            <img
+              src={appLogo}
+              alt="IsaiStream logo"
+              className="w-8 h-8 rounded-lg object-cover shrink-0 shadow ring-1 ring-white/15"
+            />
             <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap">
               IsaiStream
             </span>

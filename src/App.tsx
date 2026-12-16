@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ArtistView } from './components/ArtistView';
+import appLogo from './assets/images/isaistream_app_logo_1797443898962.jpg';
 import { CoverArt } from './components/CoverArt';
 import { FullScreenPlayer } from './components/FullScreenPlayer';
 import { HomeView, type HomeTab } from './components/HomeView';
@@ -1849,9 +1850,13 @@ export default function App() {
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
                   aria-label="Open menu drawer"
-                  className="w-9 h-9 rounded-full bg-[#1DB954] text-black flex items-center justify-center shrink-0 shadow"
+                  className="w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center shrink-0 shadow ring-1 ring-white/15"
                 >
-                  <Disc3 className="w-5 h-5" />
+                  <img
+                    src={appLogo}
+                    alt="IsaiStream"
+                    className="w-full h-full object-cover"
+                  />
                 </button>
 
                 <div
@@ -1899,9 +1904,13 @@ export default function App() {
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
                   aria-label="Open menu drawer"
-                  className="w-9 h-9 rounded-full bg-[#1DB954] text-black flex items-center justify-center shrink-0 shadow"
+                  className="w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center shrink-0 shadow ring-1 ring-white/15"
                 >
-                  <Disc3 className="w-5 h-5" />
+                  <img
+                    src={appLogo}
+                    alt="IsaiStream"
+                    className="w-full h-full object-cover"
+                  />
                 </button>
                 <p className="font-display text-lg font-bold text-white truncate flex-1">
                   {mobileHeaderTitle}
