@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import { runMigrations } from './migrations';
+import { runMigrations } from './migrations.ts';
 
 let singletonDb: DatabaseSync | null = null;
 

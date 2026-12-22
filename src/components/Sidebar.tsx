@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { memo, useEffect } from 'react';
 import type { ActiveView, Playlist } from '../types/music';
 import { formatOfflineBytes } from '../utils/offlineStore';
 import { CoverArt } from './CoverArt';
@@ -31,7 +32,7 @@ interface SidebarProps {
   onOpenAutoBuilder: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   activeView,
   selectedPlaylistId,
   autoPlaylists,
@@ -46,6 +47,17 @@ export function Sidebar({
   onOpenDownloads,
   onOpenAutoBuilder,
 }: SidebarProps) {
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
   const navItems: Array<{ id: ActiveView; label: string; icon: typeof Home }> = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'search', label: 'Search', icon: Search },
@@ -314,4 +326,4 @@ export function Sidebar({
       ) : null}
     </>
   );
-}
+});

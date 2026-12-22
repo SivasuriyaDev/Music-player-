@@ -1,7 +1,7 @@
 import Hls, { type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from 'hls.js';
-import type { Playlist, Song } from '../types/music';
-import { fetchNativeBinaryBlob, isNativeMobileRuntime } from './mobileApiFallback';
-import { resolveApiUrl } from './safeFetchJson';
+import type { Playlist, Song } from '../types/music.ts';
+import { fetchNativeBinaryBlob, isNativeMobileRuntime } from './mobileApiFallback.ts';
+import { resolveApiUrl } from './safeFetchJson.ts';
 
 const DB_NAME = 'isaistream_offline_v1';
 const DB_VERSION = 1;

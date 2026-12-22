@@ -1,4 +1,4 @@
-import type { ScraperConfig } from '../../types/scraper';
+import type { ScraperConfig } from '../../types/scraper.ts';
 
 export const DEFAULT_SCRAPER_CONFIGS: ScraperConfig[] = [
   {

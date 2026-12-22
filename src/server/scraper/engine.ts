@@ -1,17 +1,17 @@
-import type { Playlist } from '../../types/music';
+import type { Playlist } from '../../types/music.ts';
 import type {
   ExtractedMetadataRecord,
   NormalizedMetadata,
   ScraperConfig,
   ScraperTestResult,
   SongMatchCandidate,
-} from '../../types/scraper';
+} from '../../types/scraper.ts';
 import {
   buildMetadataDedupeKey,
   deduplicateNormalizedMetadata,
   matchMetadataToPlaylists,
-} from '../../utils/songMatcher';
-import type { ScraperRepository } from '../db/scraperRepository';
+} from '../../utils/songMatcher.ts';
+import type { ScraperRepository } from '../db/scraperRepository.ts';
 import {
   extractAndNormalizeMetadata,
   extractDetailPageLinks,
@@ -19,8 +19,8 @@ import {
   extractPageLevelMetadata,
   inspectHtmlExtractionDiagnostics,
   type PageMetadataDefaults,
-} from './extractor';
-import { assertSafeOutboundUrl, isPathAllowedByRobotsTxt, MAX_SCRAPER_PAGES } from './security';
+} from './extractor.ts';
+import { assertSafeOutboundUrl, isPathAllowedByRobotsTxt, MAX_SCRAPER_PAGES } from './security.ts';
 
 export interface SearchExecutionOptions {
   startPage?: number;
@@ -55,13 +55,18 @@ interface RobotsCacheEntry {
 const DEFAULT_USER_AGENT = 'IsaiStream-MetadataEngine/1.0 (+https://isaistream.local)';
 
 class UpstreamHttpError extends Error {
+  public readonly status: number;
+  public readonly nonRetryable: boolean;
+
   constructor(
-    public readonly status: number,
+    status: number,
     message: string,
-    public readonly nonRetryable = false
+    nonRetryable = false
   ) {
     super(message);
     this.name = 'UpstreamHttpError';
+    this.status = status;
+    this.nonRetryable = nonRetryable;
   }
 }
 
@@ -71,12 +76,19 @@ export class ScraperEngine {
   private readonly robotsCache = new Map<string, RobotsCacheEntry>();
   private readonly rateWindowMap = new Map<string, number[]>();
   private readonly sourceQueues = new Map<string, Promise<unknown>>();
+  private readonly repo: ScraperRepository;
+  private readonly fetcher: OutboundFetcher;
+  private readonly options: { skipDnsCheck?: boolean; allowHttp?: boolean };
 
   constructor(
-    private readonly repo: ScraperRepository,
-    private readonly fetcher: OutboundFetcher = (url, init) => fetch(url, init),
-    private readonly options: { skipDnsCheck?: boolean; allowHttp?: boolean } = {}
-  ) {}
+    repo: ScraperRepository,
+    fetcher: OutboundFetcher = (url, init) => fetch(url, init),
+    options: { skipDnsCheck?: boolean; allowHttp?: boolean } = {}
+  ) {
+    this.repo = repo;
+    this.fetcher = fetcher;
+    this.options = options;
+  }
 
   getOutboundFetcher(): OutboundFetcher {
     return this.fetcher;

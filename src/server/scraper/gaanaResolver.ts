@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { normalizeTransliteratedText } from '../../utils/songMatcher';
-import { cleanSpotifyTrackTitle, isPrivateOrLocalHost } from '../../utils/tamilPlaylistEngine';
+import { normalizeTransliteratedText } from '../../utils/songMatcher.ts';
+import { cleanSpotifyTrackTitle, isPrivateOrLocalHost } from '../../utils/tamilPlaylistEngine.ts';
 
 export interface GaanaSearchCandidate {
   seokey: string;

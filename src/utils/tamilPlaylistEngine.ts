@@ -1,4 +1,4 @@
-import type { AutoPlaylistRule, CustomMp3Input, Playlist, Song, TamilMood } from '../types/music';
+import type { AutoPlaylistRule, CustomMp3Input, Playlist, Song, TamilMood } from '../types/music.ts';
 
 const HTML_ENTITY_MAP: Record<string, string> = {
   '&amp;': '&',

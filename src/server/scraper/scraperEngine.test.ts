@@ -3,32 +3,32 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import express from 'express';
-import type { Playlist } from '../../types/music';
-import type { ScraperConfig } from '../../types/scraper';
-import { readJsonSafe } from '../../utils/safeFetchJson';
+import type { Playlist } from '../../types/music.ts';
+import type { ScraperConfig } from '../../types/scraper.ts';
+import { readJsonSafe } from '../../utils/safeFetchJson.ts';
 import {
   deduplicateNormalizedMetadata,
   matchMetadataToPlaylists,
   normalizeTransliteratedText,
   transliterateTamilToLatin,
-} from '../../utils/songMatcher';
-import { createDatabase } from '../db/database';
-import { ScraperRepository } from '../db/scraperRepository';
-import { AdminAuthManager } from './adminAuth';
+} from '../../utils/songMatcher.ts';
+import { createDatabase } from '../db/database.ts';
+import { ScraperRepository } from '../db/scraperRepository.ts';
+import { AdminAuthManager } from './adminAuth.ts';
 import {
   clearAudioLinkVerifierCache,
   detectAudioMagicBytes,
   formatFileSizeBytes,
   verifyAudioDownloadLink,
-} from './audioLinkVerifier';
+} from './audioLinkVerifier.ts';
 import {
   clearAudioResolverCache,
   resolvePlaylistBatchAudio,
   resolveTamilSongAudioStream,
   scoreAudioCandidate,
-} from './audioResolver';
-import { ScraperEngine, type OutboundFetcher } from './engine';
-import { extractAndNormalizeMetadata, inspectHtmlExtractionDiagnostics } from './extractor';
+} from './audioResolver.ts';
+import { ScraperEngine, type OutboundFetcher } from './engine.ts';
+import { extractAndNormalizeMetadata, inspectHtmlExtractionDiagnostics } from './extractor.ts';
 import {
   buildGaanaHlsProxyUrl,
   clearGaanaResolverCache,
@@ -38,23 +38,23 @@ import {
   rewriteGaanaHlsManifest,
   scoreGaanaSearchCandidate,
   type GaanaFetcher,
-} from './gaanaResolver';
+} from './gaanaResolver.ts';
 import {
   clearJioSaavnResolverCache,
   decryptJioSaavnStreamUrls,
   isAllowedJioSaavnCdnUrl,
   scoreJioSaavnSearchCandidate,
   type JioSaavnFetcher,
-} from './jiosaavnResolver';
-import { syncActiveConnectorsToPlaylists } from './playlistConnectorSync';
-import { createScraperRouter } from './router';
-import { SavedStreamStore } from './savedStreamStore';
+} from './jiosaavnResolver.ts';
+import { syncActiveConnectorsToPlaylists } from './playlistConnectorSync.ts';
+import { createScraperRouter } from './router.ts';
+import { SavedStreamStore } from './savedStreamStore.ts';
 import {
   assertSafeOutboundUrl,
   isIpPrivateOrReserved,
   isPathAllowedByRobotsTxt,
   validateScraperConfig,
-} from './security';
+} from './security.ts';
 
 function makeMockHtmlConfig(overrides: Partial<ScraperConfig> = {}): ScraperConfig {
   return {

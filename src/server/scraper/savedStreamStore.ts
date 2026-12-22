@@ -1,15 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Playlist, Song } from '../../types/music';
-import { normalizeTransliteratedText } from '../../utils/songMatcher';
+import type { Playlist, Song } from '../../types/music.ts';
+import { normalizeTransliteratedText } from '../../utils/songMatcher.ts';
 import {
   cleanSpotifyTrackTitle,
   isPreviewStreamUrl,
   isPrivateOrLocalHost,
   preferTrackArtwork,
-} from '../../utils/tamilPlaylistEngine';
-import { isAllowedGaanaCdnUrl } from './gaanaResolver';
-import { isAllowedJioSaavnCdnUrl } from './jiosaavnResolver';
+} from '../../utils/tamilPlaylistEngine.ts';
+import { isAllowedGaanaCdnUrl } from './gaanaResolver.ts';
+import { isAllowedJioSaavnCdnUrl } from './jiosaavnResolver.ts';
 
 export type SavedPlaybackType = 'jiosaavn-aac' | 'gaana-hls' | 'direct-audio';
 

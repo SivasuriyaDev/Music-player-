@@ -3,15 +3,15 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
-import { closeDatabase, getDatabase } from './src/server/db/database';
-import { ScraperRepository } from './src/server/db/scraperRepository';
-import { AdminAuthManager } from './src/server/scraper/adminAuth';
-import { resolvePlaylistBatchAudio, resolveTamilSongAudioStream } from './src/server/scraper/audioResolver';
-import { ScraperEngine } from './src/server/scraper/engine';
-import { isAllowedGaanaCdnUrl, rewriteGaanaHlsManifest } from './src/server/scraper/gaanaResolver';
-import { syncActiveConnectorsToPlaylists } from './src/server/scraper/playlistConnectorSync';
-import { createScraperRouter } from './src/server/scraper/router';
-import { SavedStreamStore } from './src/server/scraper/savedStreamStore';
+import { closeDatabase, getDatabase } from './src/server/db/database.ts';
+import { ScraperRepository } from './src/server/db/scraperRepository.ts';
+import { AdminAuthManager } from './src/server/scraper/adminAuth.ts';
+import { resolvePlaylistBatchAudio, resolveTamilSongAudioStream } from './src/server/scraper/audioResolver.ts';
+import { ScraperEngine } from './src/server/scraper/engine.ts';
+import { isAllowedGaanaCdnUrl, rewriteGaanaHlsManifest } from './src/server/scraper/gaanaResolver.ts';
+import { syncActiveConnectorsToPlaylists } from './src/server/scraper/playlistConnectorSync.ts';
+import { createScraperRouter } from './src/server/scraper/router.ts';
+import { SavedStreamStore } from './src/server/scraper/savedStreamStore.ts';
 import {
   generateCustomAutoPlaylist,
   getAutoPlaylists,
@@ -21,7 +21,7 @@ import {
   matchSpotifyPlaylistFromInput,
   searchPublicSpotifyPlaylists,
   searchTamilSongs,
-} from './src/server/tamilCatalog';
+} from './src/server/tamilCatalog.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,7 +123,7 @@ async function startServer() {
         scriptSrc,
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data: https:",
+        "img-src 'self' data: blob: https:",
         "media-src 'self' https: blob:",
         "frame-src 'self'",
         connectSrc,

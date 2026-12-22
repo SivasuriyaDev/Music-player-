@@ -1,19 +1,19 @@
-import type { Playlist, Song } from '../../types/music';
+import type { Playlist, Song } from '../../types/music.ts';
 import type {
   AudioLinkVerificationResult,
   ExtractedMetadataRecord,
   SongMatchCandidate,
-} from '../../types/scraper';
+} from '../../types/scraper.ts';
 import {
   classifyTamilMood,
   cleanSpotifyTrackTitle,
   isPreviewStreamUrl,
   sanitizeHttpUrl,
-} from '../../utils/tamilPlaylistEngine';
-import type { ScraperRepository } from '../db/scraperRepository';
-import { getAutoPlaylists } from '../tamilCatalog';
-import { verifyAudioDownloadLinksBatch } from './audioLinkVerifier';
-import type { ScraperEngine } from './engine';
+} from '../../utils/tamilPlaylistEngine.ts';
+import type { ScraperRepository } from '../db/scraperRepository.ts';
+import { getAutoPlaylists } from '../tamilCatalog.ts';
+import { verifyAudioDownloadLinksBatch } from './audioLinkVerifier.ts';
+import type { ScraperEngine } from './engine.ts';
 
 export interface ConnectorPlaylistMatchUpdate {
   playlistId: string;

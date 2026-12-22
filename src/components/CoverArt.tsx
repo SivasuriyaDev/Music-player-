@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
 import tamilKuthuCover from '../assets/images/tamil_kuthu_cover_1797350805877.jpg';
 import tamilMelodyCover from '../assets/images/tamil_melody_cover_1797350805742.jpg';
@@ -25,7 +25,7 @@ interface CoverArtProps {
   titleHint?: string;
 }
 
-export function CoverArt({
+export const CoverArt = memo(function CoverArt({
   src,
   alt,
   className = 'w-12 h-12 rounded-md',
@@ -63,8 +63,9 @@ export function CoverArt({
       alt={alt}
       referrerPolicy="no-referrer"
       loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className={`object-cover bg-zinc-900 shrink-0 ${className}`}
     />
   );
-}
+});

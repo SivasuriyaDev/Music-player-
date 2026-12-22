@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { Playlist, Song } from '../types/music';
 import { formatOfflineBytes, type PlaylistDownloadProgress } from '../utils/offlineStore';
 import {
@@ -28,6 +28,7 @@ interface PlaylistDetailViewProps {
   playlist: Playlist;
   isCustom: boolean;
   currentSongId?: string | null;
+  playingPlaylistId?: string | null;
   isPlaying: boolean;
   likedSongIds: Set<string>;
   isPlaylistDownloaded: boolean;
@@ -50,10 +51,11 @@ interface PlaylistDetailViewProps {
   refreshing?: boolean;
 }
 
-export function PlaylistDetailView({
+export const PlaylistDetailView = memo(function PlaylistDetailView({
   playlist,
   isCustom,
   currentSongId,
+  playingPlaylistId,
   isPlaying,
   likedSongIds,
   isPlaylistDownloaded,
@@ -78,6 +80,11 @@ export function PlaylistDetailView({
   const [copied, setCopied] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
 
+  useEffect(() => {
+    setFilterQuery('');
+    setCopied(false);
+  }, [playlist.id]);
+
   const visibleSongs = filterQuery.trim()
     ? playlist.songs.filter((s) =>
         `${s.title} ${s.artist} ${s.album} ${s.composer}`
@@ -88,7 +95,9 @@ export function PlaylistDetailView({
 
   const isDownloadingThis = playlistDownloadProgress?.playlistId === playlist.id;
   const isThisPlaylistPlaying =
-    isPlaying && Boolean(currentSongId) && playlist.songs.some((s) => s.id === currentSongId);
+    isPlaying &&
+    Boolean(currentSongId) &&
+    (playingPlaylistId ? playingPlaylistId === playlist.id : playlist.songs.some((s) => s.id === currentSongId));
 
   const handleDownloadM3U = () => {
     const m3u = generateM3UPlaylist(playlist.name, playlist.songs);
@@ -357,4 +366,4 @@ export function PlaylistDetailView({
       </div>
     </div>
   );
-}
+});

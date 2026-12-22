@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { ScraperRepository } from '../db/scraperRepository';
+import type { ScraperRepository } from '../db/scraperRepository.ts';
 
 const FALLBACK_SESSION_SECRET = crypto.randomBytes(32);
 
@@ -25,8 +25,11 @@ function constantTimeEquals(a: string, b: string): boolean {
 
 export class AdminAuthManager {
   private readonly revokedTokens = new Set<string>();
+  private readonly repo: ScraperRepository;
 
-  constructor(private readonly repo: ScraperRepository) {}
+  constructor(repo: ScraperRepository) {
+    this.repo = repo;
+  }
 
   isEnvPasscodeConfigured(): boolean {
     return Boolean(process.env.ADMIN_PASSCODE?.trim());

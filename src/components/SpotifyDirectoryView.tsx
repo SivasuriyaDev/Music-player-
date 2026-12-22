@@ -1,5 +1,5 @@
 import { ExternalLink, Link2, Loader2, Play, Search, Sparkles, X } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { Playlist, SpotifyDirectoryItem, SpotifySearchResult } from '../types/music';
 import {
   fallbackMatchSpotifyPlaylist,
@@ -30,7 +30,7 @@ function isSpotifyUrlOrUri(value: string): boolean {
   return lower.includes('open.spotify.com/') || lower.startsWith('spotify:playlist:');
 }
 
-export function SpotifyDirectoryView({
+export const SpotifyDirectoryView = memo(function SpotifyDirectoryView({
   directory,
   loadingPlaylistId,
   onOpenDirectoryPlaylist,
@@ -476,4 +476,4 @@ export function SpotifyDirectoryView({
       </section>
     </div>
   );
-}
+});

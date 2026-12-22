@@ -1,7 +1,7 @@
 import dns from 'dns/promises';
 import net from 'net';
-import type { ScraperConfig, SelectorRule } from '../../types/scraper';
-import { isPrivateOrLocalHost } from '../../utils/tamilPlaylistEngine';
+import type { ScraperConfig, SelectorRule } from '../../types/scraper.ts';
+import { isPrivateOrLocalHost } from '../../utils/tamilPlaylistEngine.ts';
 
 const FORBIDDEN_HEADER_NAMES = new Set([
   'host',

@@ -14,7 +14,7 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { PlayingPlaylistContext, RepeatMode, Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
@@ -46,7 +46,7 @@ interface RightPanelProps {
   onOpenPlayingPlaylist?: () => void;
 }
 
-export function RightPanel({
+export const RightPanel = memo(function RightPanel({
   open,
   currentSong,
   isPlaying,
@@ -455,4 +455,4 @@ export function RightPanel({
       </div>
     </aside>
   );
-}
+});

@@ -1,16 +1,16 @@
 import express, { type Request, type Response, type Router } from 'express';
-import type { Playlist } from '../../types/music';
+import type { Playlist } from '../../types/music.ts';
 import type {
   AudioLinkVerificationResult,
   ExtractedMetadataRecord,
-} from '../../types/scraper';
-import { sanitizeHttpUrl } from '../../utils/tamilPlaylistEngine';
-import type { ScraperRepository } from '../db/scraperRepository';
-import { getAutoPlaylists } from '../tamilCatalog';
-import type { AdminAuthManager } from './adminAuth';
-import { verifyAudioDownloadLinksBatch } from './audioLinkVerifier';
-import type { ScraperEngine } from './engine';
-import { MAX_SCRAPER_PAGES, validateScraperConfig } from './security';
+} from '../../types/scraper.ts';
+import { sanitizeHttpUrl } from '../../utils/tamilPlaylistEngine.ts';
+import type { ScraperRepository } from '../db/scraperRepository.ts';
+import { getAutoPlaylists } from '../tamilCatalog.ts';
+import type { AdminAuthManager } from './adminAuth.ts';
+import { verifyAudioDownloadLinksBatch } from './audioLinkVerifier.ts';
+import type { ScraperEngine } from './engine.ts';
+import { MAX_SCRAPER_PAGES, validateScraperConfig } from './security.ts';
 
 function sanitizeParam(raw: unknown, maxLen = 120): string {
   if (typeof raw !== 'string') return '';

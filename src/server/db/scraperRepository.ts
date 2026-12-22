@@ -12,12 +12,16 @@ import type {
   ScraperSourceSummary,
   ScraperStatistics,
   SongMatchCandidate,
-} from '../../types/scraper';
-import { formatFileSizeBytes } from '../scraper/audioLinkVerifier';
-import { DEFAULT_SCRAPER_CONFIGS } from './seedDefaults';
+} from '../../types/scraper.ts';
+import { formatFileSizeBytes } from '../scraper/audioLinkVerifier.ts';
+import { DEFAULT_SCRAPER_CONFIGS } from './seedDefaults.ts';
 
 export class ScraperRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   seedDefaultsIfEmpty(): void {
     const row = this.db.prepare('SELECT COUNT(*) as cnt FROM scraper_sources').get() as {

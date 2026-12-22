@@ -1,11 +1,11 @@
-import type { AudioLinkVerificationResult, AudioVerifyStatus } from '../../types/scraper';
-import { isPreviewStreamUrl } from '../../utils/tamilPlaylistEngine';
-import type { OutboundFetcher } from './engine';
+import type { AudioLinkVerificationResult, AudioVerifyStatus } from '../../types/scraper.ts';
+import { isPreviewStreamUrl } from '../../utils/tamilPlaylistEngine.ts';
+import type { OutboundFetcher } from './engine.ts';
 import {
   assertSafeOutboundUrl,
   extractAllowedAudioExtension,
   isPathAllowedByRobotsTxt,
-} from './security';
+} from './security.ts';
 
 const DEFAULT_USER_AGENT = 'IsaiStream-MetadataEngine/1.0 (+https://isaistream.local)';
 const MIN_VALID_AUDIO_BYTES = 32 * 1024; // 32 KB — excludes broken stubs & empty error responses

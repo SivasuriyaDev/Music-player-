@@ -1,4 +1,5 @@
 import { BadgeCheck, Play, Shuffle, Sparkles } from 'lucide-react';
+import { memo } from 'react';
 import type { Playlist, Song } from '../types/music';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
@@ -27,7 +28,7 @@ interface ArtistViewProps {
   onSearchAlbum: (albumName: string) => void;
 }
 
-export function ArtistView({
+export const ArtistView = memo(function ArtistView({
   profile,
   loading,
   currentSongId,
@@ -165,4 +166,4 @@ export function ArtistView({
       ) : null}
     </div>
   );
-}
+});

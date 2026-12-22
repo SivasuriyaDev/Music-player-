@@ -9,6 +9,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
+import { memo } from 'react';
 import type { Song } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
@@ -31,7 +32,7 @@ interface TrackTableProps {
   emptyDescription?: string;
 }
 
-export function TrackTable({
+export const TrackTable = memo(function TrackTable({
   songs,
   currentSongId,
   isPlaying,
@@ -360,4 +361,4 @@ export function TrackTable({
       </div>
     </div>
   );
-}
+});

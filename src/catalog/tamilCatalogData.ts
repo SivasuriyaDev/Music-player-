@@ -1,4 +1,4 @@
-import type { AutoPlaylistRule, Song, SpotifyDirectoryItem } from '../types/music';
+import type { AutoPlaylistRule, Song, SpotifyDirectoryItem } from '../types/music.ts';
 
 export interface AutoPlaylistDefinition {
   id: string;

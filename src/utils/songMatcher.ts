@@ -1,6 +1,6 @@
-import type { Playlist, Song } from '../types/music';
-import type { MatchPriorityTier, NormalizedMetadata, SongMatchCandidate } from '../types/scraper';
-import { isPreviewStreamUrl } from './tamilPlaylistEngine';
+import type { Playlist, Song } from '../types/music.ts';
+import type { MatchPriorityTier, NormalizedMetadata, SongMatchCandidate } from '../types/scraper.ts';
+import { isPreviewStreamUrl } from './tamilPlaylistEngine.ts';
 
 const TAMIL_INDEPENDENT_VOWELS: Record<string, string> = {
   '\u0B85': 'a',

@@ -1,12 +1,12 @@
 import * as cheerio from 'cheerio';
-import type { NormalizedMetadata, ScraperConfig, SelectorRule } from '../../types/scraper';
-import { decodeHtmlEntities } from '../../utils/tamilPlaylistEngine';
+import type { NormalizedMetadata, ScraperConfig, SelectorRule } from '../../types/scraper.ts';
+import { decodeHtmlEntities } from '../../utils/tamilPlaylistEngine.ts';
 import {
   parseReleaseYear,
   sanitizeExtractedText,
   sanitizeResolvedAudioUrl,
   sanitizeResolvedUrl,
-} from './security';
+} from './security.ts';
 
 function getByJsonPath(obj: unknown, pathExpr: string): unknown {
   if (!obj || typeof obj !== 'object' || !pathExpr) return undefined;

@@ -1,5 +1,5 @@
 import { ArrowDownCircle, Heart, Play, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { Playlist, Song } from '../types/music';
 import {
   formatOfflineBytes,
@@ -40,7 +40,7 @@ interface LibraryViewProps {
   onClearAllOffline: () => void;
 }
 
-export function LibraryView({
+export const LibraryView = memo(function LibraryView({
   activeFilter,
   onChangeFilter,
   autoPlaylists,
@@ -384,4 +384,4 @@ export function LibraryView({
       )}
     </div>
   );
-}
+});

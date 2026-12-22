@@ -1,5 +1,5 @@
-import { closeDatabase, getDatabase } from './database';
-import { ScraperRepository } from './scraperRepository';
+import { closeDatabase, getDatabase } from './database.ts';
+import { ScraperRepository } from './scraperRepository.ts';
 
 const db = getDatabase();
 const repo = new ScraperRepository(db);

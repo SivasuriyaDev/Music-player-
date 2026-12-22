@@ -8,9 +8,9 @@ import {
   scoreJioSaavnSearchCandidate,
   type JioSaavnSearchCandidate,
   type JioSaavnTrackResolution,
-} from '../../utils/jiosaavnCore';
-import { normalizeTransliteratedText } from '../../utils/songMatcher';
-import { cleanSpotifyTrackTitle } from '../../utils/tamilPlaylistEngine';
+} from '../../utils/jiosaavnCore.ts';
+import { normalizeTransliteratedText } from '../../utils/songMatcher.ts';
+import { cleanSpotifyTrackTitle } from '../../utils/tamilPlaylistEngine.ts';
 
 export {
   decryptJioSaavnStreamUrls,

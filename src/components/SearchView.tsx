@@ -1,5 +1,5 @@
 import { Play, Search, Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { Song, TamilMood } from '../types/music';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
@@ -59,7 +59,7 @@ const BROWSE_TILES = [
   { title: 'Indie & Folk Tamil', query: 'Santhosh Narayanan Tamil', bg: 'from-yellow-500 to-orange-800' },
 ];
 
-export function SearchView({
+export const SearchView = memo(function SearchView({
   query,
   results,
   loading,
@@ -83,6 +83,7 @@ export function SearchView({
 
   useEffect(() => {
     setInputValue(query);
+    setMoodFilter('all');
   }, [query]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -336,4 +337,4 @@ export function SearchView({
       )}
     </div>
   );
-}
+});

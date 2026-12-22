@@ -3,14 +3,14 @@ import {
   AUTO_PLAYLIST_DEFINITIONS,
   FALLBACK_SPOTIFY_TAMIL_TRACKS,
   SPOTIFY_TAMIL_DIRECTORY,
-} from '../catalog/tamilCatalogData';
+} from '../catalog/tamilCatalogData.ts';
 import type {
   AutoPlaylistRule,
   Playlist,
   Song,
   SpotifyDirectoryItem,
   SpotifySearchResult,
-} from '../types/music';
+} from '../types/music.ts';
 import {
   cleanJioSaavnTitle,
   decryptJioSaavnStreamUrls,
@@ -20,7 +20,7 @@ import {
   parseJioSaavnSearchResults,
   scoreJioSaavnSearchCandidate,
   type JioSaavnSearchCandidate,
-} from './jiosaavnCore';
+} from './jiosaavnCore.ts';
 import {
   buildAutoPlaylist,
   classifyTamilMood,
@@ -29,7 +29,7 @@ import {
   deduplicateSongs,
   extractSpotifyEmbedFromHtml,
   parseSpotifyPlaylistId,
-} from './tamilPlaylistEngine';
+} from './tamilPlaylistEngine.ts';
 
 const MOBILE_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';

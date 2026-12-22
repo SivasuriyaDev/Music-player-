@@ -1,5 +1,5 @@
 import { Plus, Sparkles, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AutoPlaylistRule, Playlist, Song } from '../types/music';
 import { fallbackGenerateAutoPlaylist } from '../utils/mobileApiFallback';
 import { readJsonSafe, resolveApiUrl } from '../utils/safeFetchJson';
@@ -19,6 +19,20 @@ export function AutoPlaylistModal({ open, onClose, onGenerated }: AutoPlaylistMo
   const [limit, setLimit] = useState(25);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setError(null);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, loading, onClose]);
 
   if (!open) return null;
 
@@ -62,7 +76,14 @@ export function AutoPlaylistModal({ open, onClose, onGenerated }: AutoPlaylistMo
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -235,6 +256,18 @@ export function AddToPlaylistModal({
 }: AddToPlaylistModalProps) {
   const [newName, setNewName] = useState('');
 
+  useEffect(() => {
+    setNewName('');
+    if (!song) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [song, onClose]);
+
   if (!song) return null;
 
   const handleCreate = (e: React.FormEvent) => {
@@ -246,7 +279,14 @@ export function AddToPlaylistModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+    >
       <div
         role="dialog"
         aria-modal="true"

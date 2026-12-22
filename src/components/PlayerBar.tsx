@@ -16,7 +16,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { memo } from 'react';
 import type { RepeatMode, Song } from '../types/music';
+import { usePlaybackClock } from '../utils/playbackClock';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 
@@ -31,8 +33,6 @@ interface PlayerBarProps {
   isDownloading: boolean;
   rightPanelOpen: boolean;
   playerPageActive: boolean;
-  currentTime: number;
-  duration: number;
   volume: number;
   muted: boolean;
   audioError: string | null;
@@ -53,7 +53,7 @@ interface PlayerBarProps {
   onSelectArtist: (artistName: string) => void;
 }
 
-export function PlayerBar({
+export const PlayerBar = memo(function PlayerBar({
   currentSong,
   isPlaying,
   isResolving = false,
@@ -64,8 +64,6 @@ export function PlayerBar({
   isDownloading,
   rightPanelOpen,
   playerPageActive,
-  currentTime,
-  duration,
   volume,
   muted,
   audioError,
@@ -85,6 +83,7 @@ export function PlayerBar({
   onOpenPlayerPage,
   onSelectArtist,
 }: PlayerBarProps) {
+  const { currentTime, duration } = usePlaybackClock();
   const hasAudio = Boolean(currentSong?.streamUrl) || isDownloaded;
   const effectiveDuration = duration > 0 ? duration : currentSong?.durationSec || 0;
   const progressPct =
@@ -130,6 +129,10 @@ export function PlayerBar({
               if (dy > 32) {
                 onOpenFullScreen();
               }
+            }}
+            onTouchCancel={(e) => {
+              delete e.currentTarget.dataset.touchX;
+              delete e.currentTarget.dataset.touchY;
             }}
             className="relative rounded-xl bg-[#242426] border border-white/[0.08] shadow-2xl overflow-hidden"
           >
@@ -553,4 +556,4 @@ export function PlayerBar({
       </footer>
     </>
   );
-}
+});

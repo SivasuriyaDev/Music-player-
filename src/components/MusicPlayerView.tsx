@@ -19,8 +19,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { PlayingPlaylistContext, RepeatMode, Song } from '../types/music';
+import { usePlaybackClock } from '../utils/playbackClock';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 import appLogo from '../assets/images/isaistream_app_logo_1797443898962.jpg';
@@ -34,8 +35,6 @@ interface MusicPlayerViewProps {
   isLiked: boolean;
   isDownloaded: boolean;
   isDownloading: boolean;
-  currentTime: number;
-  duration: number;
   volume: number;
   muted: boolean;
   audioError: string | null;
@@ -64,7 +63,7 @@ interface MusicPlayerViewProps {
   onBrowseHome: () => void;
 }
 
-export function MusicPlayerView({
+export const MusicPlayerView = memo(function MusicPlayerView({
   currentSong,
   isPlaying,
   isResolving = false,
@@ -73,8 +72,6 @@ export function MusicPlayerView({
   isLiked,
   isDownloaded,
   isDownloading,
-  currentTime,
-  duration,
   volume,
   muted,
   audioError,
@@ -104,6 +101,7 @@ export function MusicPlayerView({
 }: MusicPlayerViewProps) {
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [queueTab, setQueueTab] = useState<'queue' | 'recent'>('queue');
+  const { currentTime, duration } = usePlaybackClock();
 
   if (!currentSong) {
     return (
@@ -547,4 +545,4 @@ export function MusicPlayerView({
       </div>
     </div>
   );
-}
+});

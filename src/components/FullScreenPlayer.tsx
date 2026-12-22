@@ -18,8 +18,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { PlayingPlaylistContext, RepeatMode, Song } from '../types/music';
+import { usePlaybackClock } from '../utils/playbackClock';
 import { formatDuration } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 
@@ -33,8 +34,6 @@ interface FullScreenPlayerProps {
   isLiked: boolean;
   isDownloaded: boolean;
   isDownloading: boolean;
-  currentTime: number;
-  duration: number;
   volume: number;
   muted: boolean;
   audioError?: string | null;
@@ -61,7 +60,7 @@ interface FullScreenPlayerProps {
   onOpenPlayingPlaylist?: () => void;
 }
 
-export function FullScreenPlayer({
+export const FullScreenPlayer = memo(function FullScreenPlayer({
   open,
   song,
   isPlaying,
@@ -71,8 +70,6 @@ export function FullScreenPlayer({
   isLiked,
   isDownloaded,
   isDownloading,
-  currentTime,
-  duration,
   volume,
   muted,
   audioError,
@@ -100,23 +97,67 @@ export function FullScreenPlayer({
 }: FullScreenPlayerProps) {
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [queueTab, setQueueTab] = useState<'queue' | 'recent'>('queue');
-  const [dragY, setDragY] = useState(0);
-  const [isDragging, setIsDragging] = useState(false);
   const [closingDown, setClosingDown] = useState(false);
+  const { currentTime, duration } = usePlaybackClock();
 
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
-  const queueTouchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const [queueDragY, setQueueDragY] = useState(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const queueSheetRef = useRef<HTMLDivElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; time: number; dragging: boolean; dragY: number } | null>(null);
+  const queueTouchStartRef = useRef<{ x: number; y: number; dragY: number } | null>(null);
+  const dismissTimerRef = useRef<number | null>(null);
+
+  const triggerDismiss = useCallback(() => {
+    if (dismissTimerRef.current !== null) {
+      window.clearTimeout(dismissTimerRef.current);
+    }
+    setClosingDown(true);
+    if (rootRef.current) {
+      rootRef.current.style.transition = 'transform 170ms cubic-bezier(0.16, 1, 0.3, 1), opacity 170ms ease';
+      rootRef.current.style.transform = 'translate3d(0, 100%, 0)';
+      rootRef.current.style.opacity = '0';
+    }
+    dismissTimerRef.current = window.setTimeout(() => {
+      dismissTimerRef.current = null;
+      setClosingDown(false);
+      onClose();
+    }, 170);
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) {
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
       setQueueExpanded(false);
-      setDragY(0);
-      setIsDragging(false);
       setClosingDown(false);
-      setQueueDragY(0);
+      touchStartRef.current = null;
+      queueTouchStartRef.current = null;
+      return;
     }
-  }, [open]);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (queueExpanded) {
+          setQueueExpanded(false);
+        } else {
+          triggerDismiss();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, queueExpanded, triggerDismiss]);
+
+  useEffect(() => {
+    return () => {
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!open || !song) return null;
 
@@ -133,107 +174,124 @@ export function FullScreenPlayer({
   const nextSong = upNextSongs[0] ?? null;
   const displayList = queueTab === 'queue' ? upNextSongs : recentlyPlayed;
 
-  const triggerDismiss = () => {
-    setClosingDown(true);
-    setIsDragging(false);
-    window.setTimeout(() => {
-      setClosingDown(false);
-      setDragY(0);
-      onClose();
-    }, 170);
+  const resetRootDragVisual = () => {
+    if (rootRef.current) {
+      rootRef.current.style.transition = 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease';
+      rootRef.current.style.transform = 'translate3d(0, 0, 0)';
+      rootRef.current.style.opacity = '1';
+    }
   };
 
   const handleMainTouchStart = (e: React.TouchEvent) => {
-    if (queueExpanded) return;
+    if (queueExpanded || closingDown) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('input[type="range"]')) return;
     const touch = e.touches[0];
     if (!touch) return;
-    touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now(), dragging: false, dragY: 0 };
   };
 
   const handleMainTouchMove = (e: React.TouchEvent) => {
-    if (queueExpanded || !touchStartRef.current) return;
+    const state = touchStartRef.current;
+    if (queueExpanded || closingDown || !state) return;
     const touch = e.touches[0];
     if (!touch) return;
-    const dy = touch.clientY - touchStartRef.current.y;
-    const dx = touch.clientX - touchStartRef.current.x;
+    const dy = touch.clientY - state.y;
+    const dx = touch.clientX - state.x;
 
-    if (!isDragging) {
+    if (!state.dragging) {
       if (dy > 10 && dy > Math.abs(dx) * 1.15) {
-        setIsDragging(true);
-        setDragY(dy);
+        state.dragging = true;
+        if (rootRef.current) {
+          rootRef.current.style.transition = 'none';
+        }
+      } else {
+        return;
       }
-      return;
     }
 
-    setDragY(Math.max(0, dy));
+    const clampedY = Math.max(0, dy);
+    state.dragY = clampedY;
+    if (rootRef.current) {
+      rootRef.current.style.transform = `translate3d(0, ${clampedY}px, 0)`;
+      rootRef.current.style.opacity = String(Math.max(0.35, 1 - clampedY / 520));
+    }
   };
 
   const handleMainTouchEnd = () => {
-    if (!touchStartRef.current) return;
-    const startTime = touchStartRef.current.time;
+    const state = touchStartRef.current;
     touchStartRef.current = null;
+    if (!state || !state.dragging) return;
 
-    if (!isDragging) return;
-    const elapsed = Math.max(1, Date.now() - startTime);
-    const velocity = dragY / elapsed;
+    const elapsed = Math.max(1, Date.now() - state.time);
+    const velocity = state.dragY / elapsed;
 
-    if (dragY > 95 || velocity > 0.5) {
+    if (state.dragY > 95 || velocity > 0.5) {
       triggerDismiss();
     } else {
-      setIsDragging(false);
-      setDragY(0);
+      resetRootDragVisual();
+    }
+  };
+
+  const resetQueueDragVisual = (expanded: boolean) => {
+    if (queueSheetRef.current) {
+      queueSheetRef.current.style.transition = 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1)';
+      queueSheetRef.current.style.transform = expanded ? 'translate3d(0, 0, 0)' : 'translate3d(0, 100%, 0)';
     }
   };
 
   const handleQueueHeaderTouchStart = (e: React.TouchEvent) => {
     const touch = e.touches[0];
     if (!touch) return;
-    queueTouchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    queueTouchStartRef.current = { x: touch.clientX, y: touch.clientY, dragY: 0 };
   };
 
   const handleQueueHeaderTouchMove = (e: React.TouchEvent) => {
-    if (!queueTouchStartRef.current) return;
+    const state = queueTouchStartRef.current;
+    if (!state) return;
     const touch = e.touches[0];
     if (!touch) return;
-    const dy = touch.clientY - queueTouchStartRef.current.y;
+    const dy = touch.clientY - state.y;
     if (dy > 0) {
-      setQueueDragY(dy);
+      state.dragY = dy;
+      if (queueSheetRef.current) {
+        queueSheetRef.current.style.transition = 'none';
+        queueSheetRef.current.style.transform = `translate3d(0, ${dy}px, 0)`;
+      }
     }
   };
 
   const handleQueueHeaderTouchEnd = () => {
-    if (!queueTouchStartRef.current) return;
+    const state = queueTouchStartRef.current;
     queueTouchStartRef.current = null;
-    if (queueDragY > 70) {
+    if (!state) return;
+    if (state.dragY > 70) {
       setQueueExpanded(false);
+      resetQueueDragVisual(false);
+    } else {
+      resetQueueDragVisual(true);
     }
-    setQueueDragY(0);
   };
-
-  const translateStyle = closingDown
-    ? 'translate3d(0, 100%, 0)'
-    : `translate3d(0, ${dragY}px, 0)`;
-
-  const backdropOpacity = closingDown
-    ? 0
-    : Math.max(0.35, 1 - dragY / 520);
 
   return (
     <div
+      ref={rootRef}
       role="dialog"
       aria-modal="true"
       aria-label="Full screen Now Playing player"
       onTouchStart={handleMainTouchStart}
       onTouchMove={handleMainTouchMove}
       onTouchEnd={handleMainTouchEnd}
-      style={{
-        transform: translateStyle,
-        opacity: backdropOpacity,
-        transition: isDragging ? 'none' : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
+      onTouchCancel={() => {
+        touchStartRef.current = null;
+        if (!closingDown) resetRootDragVisual();
       }}
-      className="fixed inset-0 z-50 h-[100dvh] w-full bg-[#09090B] flex flex-col justify-between overflow-hidden select-none"
+      style={{
+        transform: closingDown ? 'translate3d(0, 100%, 0)' : 'translate3d(0, 0, 0)',
+        opacity: closingDown ? 0 : 1,
+        transition: 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
+      }}
+      className="fixed inset-0 z-50 h-[100dvh] w-full bg-[#09090B] flex flex-col justify-between overflow-hidden select-none will-change-transform"
     >
       {/* Ambient Blurred Background */}
       {song.imageUrl ? (
@@ -549,12 +607,13 @@ export function FullScreenPlayer({
 
       {/* Expandable Up Next / Recent Queue Sheet */}
       <div
+        ref={queueSheetRef}
         aria-hidden={!queueExpanded}
         style={{
-          transform: queueExpanded ? `translate3d(0, ${queueDragY}px, 0)` : 'translate3d(0, 100%, 0)',
-          transition: queueDragY > 0 ? 'none' : 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1)',
+          transform: queueExpanded ? 'translate3d(0, 0, 0)' : 'translate3d(0, 100%, 0)',
+          transition: 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1)',
         }}
-        className={`absolute inset-x-0 bottom-0 top-12 z-30 rounded-t-3xl bg-[#121214]/98 backdrop-blur-2xl border-t border-white/10 flex flex-col overflow-hidden shadow-2xl ${
+        className={`absolute inset-x-0 bottom-0 top-12 z-30 rounded-t-3xl bg-[#121214]/98 backdrop-blur-2xl border-t border-white/10 flex flex-col overflow-hidden shadow-2xl will-change-transform ${
           queueExpanded ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >
@@ -563,6 +622,10 @@ export function FullScreenPlayer({
           onTouchStart={handleQueueHeaderTouchStart}
           onTouchMove={handleQueueHeaderTouchMove}
           onTouchEnd={handleQueueHeaderTouchEnd}
+          onTouchCancel={() => {
+            queueTouchStartRef.current = null;
+            resetQueueDragVisual(queueExpanded);
+          }}
           className="shrink-0 px-4 pt-2.5 pb-3 border-b border-white/[0.08]"
         >
           <div className="flex justify-center pb-2">
@@ -686,4 +749,4 @@ export function FullScreenPlayer({
       </div>
     </div>
   );
-}
+});

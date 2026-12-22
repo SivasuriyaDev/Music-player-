@@ -1,11 +1,11 @@
 import { createRequire } from 'module';
 import type { SpotifyUrlInfoModule } from 'spotify-url-info';
-import type { AutoPlaylistRule, Playlist, Song, SpotifyDirectoryItem, SpotifySearchResult } from '../types/music';
+import type { AutoPlaylistRule, Playlist, Song, SpotifyDirectoryItem, SpotifySearchResult } from '../types/music.ts';
 import {
   AUTO_PLAYLIST_DEFINITIONS,
   FALLBACK_SPOTIFY_TAMIL_TRACKS,
   SPOTIFY_TAMIL_DIRECTORY,
-} from '../catalog/tamilCatalogData';
+} from '../catalog/tamilCatalogData.ts';
 import {
   buildAutoPlaylist,
   classifyTamilMood,
@@ -13,7 +13,7 @@ import {
   deduplicateSongs,
   extractSpotifyEmbedFromHtml,
   extractSpotifyTrackId,
-} from '../utils/tamilPlaylistEngine';
+} from '../utils/tamilPlaylistEngine.ts';
 
 const require = createRequire(import.meta.url);
 const createSpotifyUrlInfo = require('spotify-url-info') as SpotifyUrlInfoModule;

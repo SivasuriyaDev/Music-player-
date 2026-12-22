@@ -1,5 +1,5 @@
-import { normalizeTransliteratedText } from './songMatcher';
-import { cleanSpotifyTrackTitle, decodeHtmlEntities, isPrivateOrLocalHost } from './tamilPlaylistEngine';
+import { normalizeTransliteratedText } from './songMatcher.ts';
+import { cleanSpotifyTrackTitle, decodeHtmlEntities, isPrivateOrLocalHost } from './tamilPlaylistEngine.ts';
 
 export interface JioSaavnSearchCandidate {
   id: string;

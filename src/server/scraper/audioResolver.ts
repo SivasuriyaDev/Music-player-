@@ -1,20 +1,20 @@
-import type { NormalizedMetadata } from '../../types/scraper';
-import { normalizeTransliteratedText } from '../../utils/songMatcher';
-import { cleanSpotifyTrackTitle, isPreviewStreamUrl } from '../../utils/tamilPlaylistEngine';
-import type { ScraperRepository } from '../db/scraperRepository';
-import { verifyAudioDownloadLink } from './audioLinkVerifier';
-import type { ScraperEngine } from './engine';
+import type { NormalizedMetadata } from '../../types/scraper.ts';
+import { normalizeTransliteratedText } from '../../utils/songMatcher.ts';
+import { cleanSpotifyTrackTitle, isPreviewStreamUrl } from '../../utils/tamilPlaylistEngine.ts';
+import type { ScraperRepository } from '../db/scraperRepository.ts';
+import { verifyAudioDownloadLink } from './audioLinkVerifier.ts';
+import type { ScraperEngine } from './engine.ts';
 import {
   clearGaanaResolverCache,
   searchGaanaFullTrack,
   type GaanaFetcher,
-} from './gaanaResolver';
+} from './gaanaResolver.ts';
 import {
   clearJioSaavnResolverCache,
   searchJioSaavnFullTrack,
   type JioSaavnFetcher,
-} from './jiosaavnResolver';
-import type { SavedStreamStore } from './savedStreamStore';
+} from './jiosaavnResolver.ts';
+import type { SavedStreamStore } from './savedStreamStore.ts';
 
 export interface ResolvedAudioResult {
   found: boolean;

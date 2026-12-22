@@ -25,8 +25,8 @@ import {
   preferTrackArtwork,
   sanitizeHttpUrl,
   validateMp3SourceInput,
-} from './tamilPlaylistEngine';
-import type { Song } from '../types/music';
+} from './tamilPlaylistEngine.ts';
+import type { Song } from '../types/music.ts';
 
 const makeSong = (overrides: Partial<Song> = {}): Song => ({
   id: 's1',
