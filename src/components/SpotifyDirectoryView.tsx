@@ -1,6 +1,11 @@
-import { ExternalLink, Link2, Loader2, Play, Search, Sparkles, X } from 'lucide-react';
+import { ExternalLink, Link2, Loader2, Play, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { memo, useState } from 'react';
-import type { Playlist, SpotifyDirectoryItem, SpotifySearchResult } from '../types/music';
+import type {
+  DailyEngineSyncStatus,
+  Playlist,
+  SpotifyDirectoryItem,
+  SpotifySearchResult,
+} from '../types/music';
 import {
   fallbackMatchSpotifyPlaylist,
   fallbackSearchPublicSpotifyPlaylists,
@@ -12,6 +17,9 @@ import { CoverArt } from './CoverArt';
 interface SpotifyDirectoryViewProps {
   directory: SpotifyDirectoryItem[];
   loadingPlaylistId: string | null;
+  dailyEngineStatus?: DailyEngineSyncStatus | null;
+  syncingDailyEngine?: boolean;
+  onSyncDailyEngine?: () => void;
   onOpenDirectoryPlaylist: (item: SpotifyDirectoryItem) => void;
   onMatchedPlaylist: (playlist: Playlist, summary: string) => void;
 }
@@ -33,6 +41,9 @@ function isSpotifyUrlOrUri(value: string): boolean {
 export const SpotifyDirectoryView = memo(function SpotifyDirectoryView({
   directory,
   loadingPlaylistId,
+  dailyEngineStatus,
+  syncingDailyEngine = false,
+  onSyncDailyEngine,
   onOpenDirectoryPlaylist,
   onMatchedPlaylist,
 }: SpotifyDirectoryViewProps) {
@@ -159,16 +170,38 @@ export const SpotifyDirectoryView = memo(function SpotifyDirectoryView({
     <div className="space-y-6 sm:space-y-8 pb-8 sm:pb-10">
       {/* Header & Live Spotify Playlist Finder */}
       <section className="rounded-2xl bg-gradient-to-br from-emerald-950/55 via-[#181818] to-[#181818] border border-white/10 p-4 sm:p-7">
-        <div className="max-w-4xl">
-          <p className="text-xs font-semibold text-[#1DB954]">
-            {directory.length} Curated Spotify Tamil Playlists · Full Audio &amp; Offline Ready
-          </p>
-          <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold text-white tracking-tight text-balance">
-            Spotify Tamil Playlist Directory
-          </h1>
-          <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">
-            Open any curated or live-imported Spotify Tamil playlist to stream full tracks or save playlists for offline playback.
-          </p>
+        <div className="max-w-5xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-[#1DB954]">
+                {directory.length} Curated Spotify Tamil Playlists · Full Audio &amp; Offline Ready
+              </p>
+              <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold text-white tracking-tight text-balance">
+                Spotify Tamil Playlist Directory
+              </h1>
+              <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">
+                Open any curated or live-imported Spotify Tamil playlist to stream full tracks or save playlists for offline playback.
+              </p>
+            </div>
+            {onSyncDailyEngine ? (
+              <div className="flex flex-col items-start sm:items-end gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={onSyncDailyEngine}
+                  disabled={syncingDailyEngine}
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#1DB954] ${syncingDailyEngine ? 'animate-spin' : ''}`} />
+                  <span>{syncingDailyEngine ? 'Visiting Spotify...' : 'Sync New Songs & Daily Mixes'}</span>
+                </button>
+                {dailyEngineStatus ? (
+                  <p className="text-[11px] text-zinc-400">
+                    Visited {dailyEngineStatus.spotifyPlaylistsVisited.length} Spotify lists · {dailyEngineStatus.newSongsCount} new tracks
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
 
           <form onSubmit={handleSubmit} className="mt-4 flex flex-col sm:flex-row gap-2.5 sm:gap-3">
             <div className="relative flex-1">

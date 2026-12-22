@@ -27,7 +27,7 @@ const SPOTIFY_SEARCH_CACHE = new Map<string, { results: SpotifySearchResult[]; e
 let AUTO_PLAYLISTS_CACHE: { playlists: Playlist[]; expiresAt: number } | null = null;
 let LIVE_SPOTIFY_POOL_CACHE: { songs: Song[]; expiresAt: number } | null = null;
 
-function buildSpotifySongRecord(params: {
+export function buildSpotifySongRecord(params: {
   title: string;
   artist: string;
   album: string;
@@ -65,8 +65,9 @@ function buildSpotifySongRecord(params: {
   };
 }
 
-function inferYearFromPlaylistName(name: string): string {
-  if (/202[0-6]|latest|hot hits|trending|new music/i.test(name)) return '2025';
+export function inferYearFromPlaylistName(name: string): string {
+  if (/2026|latest|new songs|new music|trending now|radar/i.test(name)) return '2026';
+  if (/202[0-5]|hot hits/i.test(name)) return '2025';
   if (/2010s|10s/i.test(name)) return '2016';
   if (/2000s|00s/i.test(name)) return '2006';
   if (/1990s|90s|ilaiyaraaja/i.test(name)) return '1995';
@@ -74,13 +75,17 @@ function inferYearFromPlaylistName(name: string): string {
   return '2024';
 }
 
-async function fetchLiveSpotifyTamilPool(forceRefresh = false): Promise<Song[]> {
+export async function fetchLiveSpotifyTamilPool(forceRefresh = false): Promise<Song[]> {
   if (!forceRefresh && LIVE_SPOTIFY_POOL_CACHE && LIVE_SPOTIFY_POOL_CACHE.expiresAt > Date.now()) {
     return LIVE_SPOTIFY_POOL_CACHE.songs;
   }
 
   const seedDirectoryIds = [
+    'sp-latest-tamil',
+    'sp-trending-now-tamil',
     'sp-hot-hits-tamil',
+    'sp-radar-tamil-2026',
+    'sp-latest-love-tamil',
     'sp-this-is-anirudh',
     'sp-this-is-rahman',
     'sp-this-is-yuvan',
@@ -274,7 +279,7 @@ export function getSpotifyTamilDirectory(): SpotifyDirectoryItem[] {
   return SPOTIFY_TAMIL_DIRECTORY;
 }
 
-async function extractSpotifyPlaylistViaRepo(spotifyId: string): Promise<{
+export async function extractSpotifyPlaylistViaRepo(spotifyId: string): Promise<{
   name: string;
   coverUrl?: string;
   tracks: Array<{ title: string; artist: string; spotifyTrackId?: string; durationSec: number }>;

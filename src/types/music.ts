@@ -47,6 +47,10 @@ export interface Playlist {
   coverUrl?: string;
   accentColor: string;
   isAuto: boolean;
+  isDailyMix?: boolean;
+  dailyDateKey?: string;
+  badgeLabel?: string;
+  updatedAt?: string;
   isSpotifyMatched?: boolean;
   spotifyPlaylistId?: string;
   spotifyUrl?: string;
@@ -54,6 +58,27 @@ export interface Playlist {
   autoRule?: AutoPlaylistRule;
   songs: Song[];
   createdAt: string;
+}
+
+export interface VisitedSpotifyPlaylistSummary {
+  spotifyId: string;
+  name: string;
+  category: string;
+  trackCount: number;
+  spotifyUrl: string;
+  coverUrl?: string;
+}
+
+export interface DailyEngineSyncStatus {
+  dateKey: string;
+  lastSyncedAt: string;
+  nextAutoSyncAt: string;
+  spotifyPlaylistsVisited: VisitedSpotifyPlaylistSummary[];
+  newSongsCount: number;
+  updatedPlaylistsCount: number;
+  dailyMixesCount: number;
+  totalUniqueSongs: number;
+  sourceMode: 'spotify-live' | 'cached-snapshot' | 'fallback';
 }
 
 export type SpotifyDirectoryCategory =

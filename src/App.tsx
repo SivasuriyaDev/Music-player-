@@ -33,12 +33,14 @@ import { SpotifyDirectoryView } from './components/SpotifyDirectoryView';
 import { TrackTable } from './components/TrackTable';
 import type {
   ActiveView,
+  DailyEngineSyncStatus,
   PlayingPlaylistContext,
   Playlist,
   RepeatMode,
   Song,
   SpotifyDirectoryItem,
 } from './types/music';
+import { assignDistinctPlaylistCovers, getLocalDateKey } from './utils/dailyPlaylistEngine';
 import {
   sanitizeDspState,
   type DspEngineState,
@@ -355,6 +357,11 @@ export default function App() {
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
 
   const [autoPlaylists, setAutoPlaylists] = useState<Playlist[]>([]);
+  const [newSongsPlaylist, setNewSongsPlaylist] = useState<Playlist | null>(null);
+  const [dailyMixes, setDailyMixes] = useState<Playlist[]>([]);
+  const [updatedSpotifyPlaylists, setUpdatedSpotifyPlaylists] = useState<Playlist[]>([]);
+  const [dailyEngineStatus, setDailyEngineStatus] = useState<DailyEngineSyncStatus | null>(null);
+  const [syncingDailyEngine, setSyncingDailyEngine] = useState(false);
   const [featuredSongs, setFeaturedSongs] = useState<Song[]>([]);
   const [autoLoading, setAutoLoading] = useState(true);
   const [autoError, setAutoError] = useState<string | null>(null);
@@ -719,9 +726,29 @@ export default function App() {
     [featuredSongs, resolveSongsWithCache]
   );
 
-  const resolvedAutoPlaylists = useMemo(
-    () => autoPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) })),
-    [autoPlaylists, resolveSongsWithCache]
+  const resolvedNewSongsAndMixes = useMemo(() => {
+    const rawNew = newSongsPlaylist
+      ? [{ ...newSongsPlaylist, songs: resolveSongsWithCache(newSongsPlaylist.songs) }]
+      : [];
+    const rawMixes = dailyMixes.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) }));
+    const combined = assignDistinctPlaylistCovers([...rawNew, ...rawMixes]);
+    return {
+      newSongs: rawNew.length > 0 ? combined[0]! : null,
+      mixes: rawNew.length > 0 ? combined.slice(1) : combined,
+    };
+  }, [newSongsPlaylist, dailyMixes, resolveSongsWithCache]);
+
+  const resolvedNewSongsPlaylist = resolvedNewSongsAndMixes.newSongs;
+  const resolvedDailyMixes = resolvedNewSongsAndMixes.mixes;
+
+  const resolvedAutoPlaylists = useMemo(() => {
+    const resolved = autoPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) }));
+    return assignDistinctPlaylistCovers(resolved);
+  }, [autoPlaylists, resolveSongsWithCache]);
+
+  const resolvedUpdatedSpotifyPlaylists = useMemo(
+    () => updatedSpotifyPlaylists.map((pl) => ({ ...pl, songs: resolveSongsWithCache(pl.songs) })),
+    [updatedSpotifyPlaylists, resolveSongsWithCache]
   );
 
   const resolvedCustomPlaylists = useMemo(
@@ -1532,41 +1559,117 @@ export default function App() {
     });
   }, []);
 
-  const fetchAutoPlaylists = useCallback(async (refresh = false) => {
-    setAutoLoading(true);
-    setAutoError(null);
-    try {
-      const res = await fetch(resolveApiUrl(`/api/tamil/playlists/auto${refresh ? '?refresh=1' : ''}`));
-      if (!res.ok) throw new Error('Failed to fetch Tamil auto-playlists');
-      const data = await readJsonSafe<{ playlists: Playlist[]; featuredSongs: Song[] }>(res);
-      if (!Array.isArray(data.playlists) || data.playlists.length === 0) {
-        throw new Error('Empty auto-playlists response');
+  const applyAutoPayload = useCallback(
+    (payload: {
+      playlists: Playlist[];
+      newSongsPlaylist?: Playlist | null;
+      dailyMixes?: Playlist[];
+      updatedSpotifyPlaylists?: Playlist[];
+      featuredSongs: Song[];
+      engineStatus?: DailyEngineSyncStatus | null;
+    }) => {
+      setAutoPlaylists(payload.playlists);
+      setNewSongsPlaylist(payload.newSongsPlaylist ?? null);
+      setDailyMixes(Array.isArray(payload.dailyMixes) ? payload.dailyMixes : []);
+      setUpdatedSpotifyPlaylists(
+        Array.isArray(payload.updatedSpotifyPlaylists) ? payload.updatedSpotifyPlaylists : []
+      );
+      if (payload.engineStatus !== undefined) {
+        setDailyEngineStatus(payload.engineStatus ?? null);
       }
-      setAutoPlaylists(data.playlists);
-      setFeaturedSongs(data.featuredSongs);
-      setQueue((prev) => (prev.length === 0 ? data.featuredSongs : prev));
-      setCurrentSong((prev) => prev ?? data.featuredSongs[0] ?? null);
-    } catch {
+      setFeaturedSongs(payload.featuredSongs);
+      setQueue((prev) => (prev.length === 0 ? payload.featuredSongs : prev));
+      setCurrentSong((prev) => prev ?? payload.featuredSongs[0] ?? null);
+    },
+    []
+  );
+
+  const fetchAutoPlaylists = useCallback(
+    async (refresh = false) => {
+      setAutoLoading(true);
+      setAutoError(null);
       try {
-        const fbData = await fallbackGetAutoPlaylists(refresh);
-        setAutoPlaylists(fbData.playlists);
-        setFeaturedSongs(fbData.featuredSongs);
-        setQueue((prev) => (prev.length === 0 ? fbData.featuredSongs : prev));
-        setCurrentSong((prev) => prev ?? fbData.featuredSongs[0] ?? null);
-      } catch {
-        const offlineSnap = await listOfflineSnapshot();
-        if (offlineSnap.playlists.length > 0 || offlineSnap.tracks.length > 0) {
-          const offlineSongs = offlineSnap.tracks.map((t) => t.song);
-          setQueue((prev) => (prev.length === 0 ? offlineSongs : prev));
-          setCurrentSong((prev) => prev ?? offlineSongs[0] ?? null);
-        } else {
-          setAutoError('Unable to load Tamil playlists. Check your connection and retry.');
+        const res = await fetch(
+          resolveApiUrl(`/api/tamil/playlists/auto${refresh ? '?refresh=1' : ''}`)
+        );
+        if (!res.ok) throw new Error('Failed to fetch Tamil auto-playlists');
+        const data = await readJsonSafe<{
+          playlists: Playlist[];
+          newSongsPlaylist?: Playlist | null;
+          dailyMixes?: Playlist[];
+          updatedSpotifyPlaylists?: Playlist[];
+          featuredSongs: Song[];
+          engineStatus?: DailyEngineSyncStatus | null;
+        }>(res);
+        if (!Array.isArray(data.playlists) || data.playlists.length === 0) {
+          throw new Error('Empty auto-playlists response');
         }
+        applyAutoPayload(data);
+      } catch {
+        try {
+          const fbData = await fallbackGetAutoPlaylists(refresh);
+          applyAutoPayload(fbData);
+        } catch {
+          const offlineSnap = await listOfflineSnapshot();
+          if (offlineSnap.playlists.length > 0 || offlineSnap.tracks.length > 0) {
+            const offlineSongs = offlineSnap.tracks.map((t) => t.song);
+            setQueue((prev) => (prev.length === 0 ? offlineSongs : prev));
+            setCurrentSong((prev) => prev ?? offlineSongs[0] ?? null);
+          } else {
+            setAutoError('Unable to load Tamil playlists. Check your connection and retry.');
+          }
+        }
+      } finally {
+        setAutoLoading(false);
       }
+    },
+    [applyAutoPayload]
+  );
+
+  const handleSyncDailyEngine = useCallback(async () => {
+    if (syncingDailyEngine) return;
+    setSyncingDailyEngine(true);
+    try {
+      let payload: {
+        playlists: Playlist[];
+        newSongsPlaylist?: Playlist | null;
+        dailyMixes?: Playlist[];
+        updatedSpotifyPlaylists?: Playlist[];
+        featuredSongs: Song[];
+        engineStatus?: DailyEngineSyncStatus | null;
+      } | null = null;
+
+      try {
+        const res = await fetch(resolveApiUrl('/api/tamil/playlists/daily-sync'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (res.ok) {
+          payload = await readJsonSafe(res);
+        }
+      } catch {
+        // Fall back to client Spotify engine below
+      }
+
+      if (!payload) {
+        payload = await fallbackGetAutoPlaylists(true);
+      }
+
+      if (payload && Array.isArray(payload.playlists) && payload.playlists.length > 0) {
+        applyAutoPayload(payload);
+        const visited = payload.engineStatus?.spotifyPlaylistsVisited?.length ?? 0;
+        const newCount = payload.newSongsPlaylist?.songs.length ?? 0;
+        const mixCount = payload.dailyMixes?.length ?? 0;
+        showToast(
+          `Synced ${visited} Spotify playlists · ${newCount} new songs & ${mixCount} Daily Mixes ready`
+        );
+      }
+    } catch {
+      showToast('Could not reach Spotify right now. Try again shortly.');
     } finally {
-      setAutoLoading(false);
+      setSyncingDailyEngine(false);
     }
-  }, []);
+  }, [applyAutoPayload, showToast, syncingDailyEngine]);
 
   const fetchSpotifyDirectory = useCallback(async () => {
     try {
@@ -1643,11 +1746,34 @@ export default function App() {
     void fetchSavedStreamsFromServer();
   }, [fetchAutoPlaylists, fetchSpotifyDirectory, fetchSavedStreamsFromServer]);
 
+  useEffect(() => {
+    const checkDateRollover = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (dailyEngineStatus?.dateKey && dailyEngineStatus.dateKey !== getLocalDateKey()) {
+        void fetchAutoPlaylists(true);
+      }
+    };
+    document.addEventListener('visibilitychange', checkDateRollover);
+    window.addEventListener('focus', checkDateRollover);
+    return () => {
+      document.removeEventListener('visibilitychange', checkDateRollover);
+      window.removeEventListener('focus', checkDateRollover);
+    };
+  }, [dailyEngineStatus?.dateKey, fetchAutoPlaylists]);
+
   const likedSongIds = useMemo(() => new Set(likedSongs.map((s) => s.id)), [likedSongs]);
 
   const allPlaylists = useMemo(() => {
     const map = new Map<string, Playlist>();
-    for (const pl of [...resolvedCustomPlaylists, ...resolvedAutoPlaylists, ...resolvedDirectoryPlaylists]) {
+    const combined: Playlist[] = [
+      ...resolvedCustomPlaylists,
+      ...(resolvedNewSongsPlaylist ? [resolvedNewSongsPlaylist] : []),
+      ...resolvedDailyMixes,
+      ...resolvedUpdatedSpotifyPlaylists,
+      ...resolvedAutoPlaylists,
+      ...resolvedDirectoryPlaylists,
+    ];
+    for (const pl of combined) {
       if (!map.has(pl.id)) {
         map.set(pl.id, pl);
       }
@@ -1660,6 +1786,9 @@ export default function App() {
     return Array.from(map.values());
   }, [
     resolvedCustomPlaylists,
+    resolvedNewSongsPlaylist,
+    resolvedDailyMixes,
+    resolvedUpdatedSpotifyPlaylists,
     resolvedAutoPlaylists,
     resolvedDirectoryPlaylists,
     offlineSnapshot.playlists,
@@ -3054,7 +3183,10 @@ export default function App() {
   };
 
   const handleRefreshSinglePlaylist = async (playlist: Playlist) => {
-    if (!playlist.autoRule) return;
+    if (playlist.isDailyMix || !playlist.autoRule) {
+      await handleSyncDailyEngine();
+      return;
+    }
     setRefreshingPlaylistId(playlist.id);
     try {
       let updatedSongs: Song[] | null = null;
@@ -3674,6 +3806,11 @@ export default function App() {
                 activeTab={homeTab}
                 onChangeTab={setHomeTab}
                 autoPlaylists={resolvedAutoPlaylists}
+                newSongsPlaylist={resolvedNewSongsPlaylist}
+                dailyMixes={resolvedDailyMixes}
+                updatedSpotifyPlaylists={resolvedUpdatedSpotifyPlaylists}
+                dailyEngineStatus={dailyEngineStatus}
+                syncingDailyEngine={syncingDailyEngine}
                 customPlaylists={resolvedCustomPlaylists}
                 spotifyDirectory={spotifyDirectory}
                 loadingDirectoryId={loadingDirectoryId}
@@ -3709,6 +3846,7 @@ export default function App() {
                 onRequestAddToPlaylist={openAddToPlaylistModal}
                 onOpenAutoBuilder={openAutoBuilder}
                 onRefreshAutoPlaylists={handleRefreshAutoPlaylists}
+                onSyncDailyEngine={handleSyncDailyEngine}
               />
             ) : null}
 
@@ -3738,6 +3876,9 @@ export default function App() {
               <SpotifyDirectoryView
                 directory={spotifyDirectory}
                 loadingPlaylistId={loadingDirectoryId}
+                dailyEngineStatus={dailyEngineStatus}
+                syncingDailyEngine={syncingDailyEngine}
+                onSyncDailyEngine={handleSyncDailyEngine}
                 onOpenDirectoryPlaylist={handleOpenDirectoryPlaylist}
                 onMatchedPlaylist={handleMatchedPlaylist}
               />
@@ -3862,7 +4003,10 @@ export default function App() {
                 onSelectArtist={handleSelectArtist}
                 onDeletePlaylist={handleDeletePlaylist}
                 onRefreshPlaylist={handleRefreshSinglePlaylist}
-                refreshing={refreshingPlaylistId === activePlaylist.id}
+                refreshing={
+                  refreshingPlaylistId === activePlaylist.id ||
+                  (Boolean(activePlaylist.isDailyMix) && syncingDailyEngine)
+                }
               />
             ) : null}
 

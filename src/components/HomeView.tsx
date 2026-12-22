@@ -2,18 +2,26 @@ import {
   ArrowDownCircle,
   ChevronRight,
   Disc3,
+  ExternalLink,
   ListMusic,
   Loader2,
   Pause,
   Play,
+  Radio,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { memo, useState } from 'react';
-import type { PlayingPlaylistContext, Playlist, Song, SpotifyDirectoryItem } from '../types/music';
+import type {
+  DailyEngineSyncStatus,
+  PlayingPlaylistContext,
+  Playlist,
+  Song,
+  SpotifyDirectoryItem,
+} from '../types/music';
 import { formatOfflineBytes } from '../utils/offlineStore';
 import { usePlaybackClock } from '../utils/playbackClock';
-import { formatDuration } from '../utils/tamilPlaylistEngine';
+import { formatDuration, sanitizeHttpUrl } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
 import tamilTrendingHero from '../assets/images/tamil_trending_hero_1797350806867.jpg';
@@ -57,6 +65,12 @@ interface HomeViewProps {
   onRequestAddToPlaylist: (song: Song) => void;
   onOpenAutoBuilder: () => void;
   onRefreshAutoPlaylists: () => void;
+  newSongsPlaylist?: Playlist | null;
+  dailyMixes?: Playlist[];
+  updatedSpotifyPlaylists?: Playlist[];
+  dailyEngineStatus?: DailyEngineSyncStatus | null;
+  syncingDailyEngine?: boolean;
+  onSyncDailyEngine?: () => void;
 }
 
 const MUSIC_DIRECTORS = [
@@ -242,13 +256,25 @@ export const HomeView = memo(function HomeView({
   onRequestAddToPlaylist,
   onOpenAutoBuilder,
   onRefreshAutoPlaylists,
+  newSongsPlaylist = null,
+  dailyMixes = [],
+  updatedSpotifyPlaylists = [],
+  dailyEngineStatus = null,
+  syncingDailyEngine = false,
+  onSyncDailyEngine,
 }: HomeViewProps) {
   const [internalTab, setInternalTab] = useState<HomeTab>('all');
+  const [visitedSourcesOpen, setVisitedSourcesOpen] = useState(false);
   const homeTab = activeTab ?? internalTab;
   const setHomeTab = onChangeTab ?? setInternalTab;
 
   const allPlaylists = [...customPlaylists, ...autoPlaylists];
-  const heroPlaylist = autoPlaylists[0];
+  const heroPlaylist = newSongsPlaylist || autoPlaylists[0];
+  const dailyShowcasePlaylists = [
+    ...(newSongsPlaylist ? [newSongsPlaylist] : []),
+    ...dailyMixes,
+  ];
+  const classicAutoPlaylists = autoPlaylists.filter((pl) => !pl.isDailyMix);
 
   const showPlaylists = homeTab === 'all' || homeTab === 'playlists';
   const showComposers = homeTab === 'all' || homeTab === 'composers';
@@ -439,6 +465,232 @@ export const HomeView = memo(function HomeView({
         </section>
       ) : null}
 
+      {/* Daily Auto Mixes & New Tamil Songs (Live Spotify Visit Engine) */}
+      {showPlaylists && (dailyShowcasePlaylists.length > 0 || onSyncDailyEngine) ? (
+        <section aria-labelledby="daily-auto-mix-heading" className="space-y-3 sm:space-y-4">
+          <div className="rounded-2xl border border-[#1DB954]/20 bg-gradient-to-r from-[#1DB954]/12 via-[#18181B] to-[#141416] p-3.5 sm:p-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-[#1DB954] shrink-0" />
+                  <h2 id="daily-auto-mix-heading" className="font-display text-base sm:text-xl font-bold text-white truncate">
+                    Daily Auto Mixes &amp; New Tamil Songs
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs text-zinc-300">
+                  {dailyEngineStatus
+                    ? `Visited ${dailyEngineStatus.spotifyPlaylistsVisited.length} Spotify playlists · ${dailyEngineStatus.newSongsCount} new releases · ${dailyEngineStatus.dailyMixesCount} daily mixes (${dailyEngineStatus.dateKey})`
+                    : 'Automatically visits Spotify to build New Songs & rotating Daily Tamil Mixes'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {dailyEngineStatus && dailyEngineStatus.spotifyPlaylistsVisited.length > 0 ? (
+                  <button
+                    type="button"
+                    aria-expanded={visitedSourcesOpen}
+                    onClick={() => setVisitedSourcesOpen((o) => !o)}
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-zinc-200 transition-colors whitespace-nowrap"
+                  >
+                    <span>Visited ({dailyEngineStatus.spotifyPlaylistsVisited.length})</span>
+                  </button>
+                ) : null}
+                {onSyncDailyEngine ? (
+                  <button
+                    type="button"
+                    onClick={onSyncDailyEngine}
+                    disabled={syncingDailyEngine || loading}
+                    aria-label="Visit Spotify and sync daily mixes"
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors disabled:opacity-55 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingDailyEngine ? 'animate-spin' : ''}`} />
+                    <span>{syncingDailyEngine ? 'Visiting Spotify...' : 'Sync Spotify Daily'}</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {visitedSourcesOpen && dailyEngineStatus?.spotifyPlaylistsVisited.length ? (
+              <div className="mt-3 pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {dailyEngineStatus.spotifyPlaylistsVisited.map((src) => {
+                  const safeUrl = sanitizeHttpUrl(src.spotifyUrl);
+                  return (
+                    <div
+                      key={src.spotifyId}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-black/35 border border-white/[0.06] px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">{src.name}</p>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {src.category} · {src.trackCount} tracks
+                        </p>
+                      </div>
+                      {safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Open ${src.name} on Spotify`}
+                          className="p-1.5 rounded-full text-zinc-400 hover:text-[#1DB954] transition-colors shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          {dailyShowcasePlaylists.length > 0 ? (
+            <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 -mx-4 px-4 pb-1 no-scrollbar sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-7 sm:gap-3.5">
+              {dailyShowcasePlaylists.map((pl) => {
+                const isNewSongs = pl.id === 'daily-new-songs-tamil';
+                const isDownloaded = downloadedPlaylistIds.has(pl.id);
+                return (
+                  <div
+                    key={pl.id}
+                    className={`group w-[144px] shrink-0 snap-start sm:w-auto rounded-lg sm:rounded-xl sm:p-3 transition-colors flex flex-col ${
+                      isNewSongs
+                        ? 'sm:bg-[#1DB954]/10 sm:hover:bg-[#1DB954]/15 sm:border sm:border-[#1DB954]/35'
+                        : 'sm:bg-zinc-900/70 sm:hover:bg-zinc-900 sm:border sm:border-white/[0.06]'
+                    }`}
+                  >
+                    <div className="relative mb-2 sm:mb-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenPlaylist(pl.id)}
+                        aria-label={`Open ${pl.name}`}
+                        className="block w-full text-left"
+                      >
+                        <CoverArt
+                          src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
+                          alt={pl.name}
+                          accentColor={pl.accentColor}
+                          className="w-full aspect-square rounded-lg"
+                        />
+                      </button>
+                      {pl.badgeLabel ? (
+                        <span
+                          className={`absolute left-2 top-2 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide shadow ${
+                            isNewSongs
+                              ? 'bg-[#1DB954] text-black'
+                              : 'bg-black/80 text-white border border-white/15'
+                          }`}
+                        >
+                          {pl.badgeLabel}
+                        </span>
+                      ) : null}
+                      {isDownloaded ? (
+                        <span
+                          title="Downloaded offline"
+                          className="absolute left-2 bottom-2 w-6 h-6 rounded-full bg-black/75 text-[#1DB954] flex items-center justify-center"
+                        >
+                          <ArrowDownCircle className="w-4 h-4" />
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => onPlayPlaylist(pl)}
+                        aria-label={`Play ${pl.name}`}
+                        className="hidden sm:flex absolute right-2 bottom-2 w-9 h-9 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black items-center justify-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+                      >
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlaylist(pl.id)}
+                      className="text-left font-semibold text-[13px] sm:text-sm text-white truncate hover:underline"
+                    >
+                      {pl.name}
+                    </button>
+                    <p className="mt-0.5 text-[11px] text-zinc-400 line-clamp-2 flex-1">
+                      {pl.description}
+                    </p>
+                    <p className="mt-1 text-[11px] text-zinc-500 font-mono-tabular">
+                      {pl.songs.length} Tamil songs
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* New & Updated Spotify Tamil Playlists (Auto-pulled by visiting Spotify) */}
+      {showPlaylists && updatedSpotifyPlaylists.length > 0 ? (
+        <section aria-labelledby="updated-spotify-heading">
+          <div className="flex items-center justify-between gap-3 mb-3 sm:mb-4">
+            <div className="min-w-0">
+              <h2 id="updated-spotify-heading" className="font-display text-lg sm:text-xl font-bold text-white truncate">
+                New &amp; Updated on Spotify Tamil
+              </h2>
+              <p className="hidden sm:block text-xs text-zinc-400 mt-0.5">
+                Freshly synced Tamil playlists discovered from Spotify today
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenSpotifyView}
+              className="min-h-[36px] inline-flex items-center text-xs font-bold text-zinc-300 hover:text-white whitespace-nowrap shrink-0"
+            >
+              Browse Spotify
+            </button>
+          </div>
+
+          <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 -mx-4 px-4 pb-1 no-scrollbar sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 lg:grid-cols-5 sm:gap-4">
+            {updatedSpotifyPlaylists.slice(0, 10).map((pl) => (
+              <div
+                key={pl.id}
+                className="group w-[142px] shrink-0 snap-start sm:w-auto rounded-lg sm:rounded-xl sm:bg-zinc-900/60 sm:hover:bg-zinc-900 sm:border sm:border-white/[0.06] sm:p-3.5 transition-colors flex flex-col"
+              >
+                <div className="relative mb-2 sm:mb-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPlaylist(pl.id)}
+                    aria-label={`Open ${pl.name}`}
+                    className="block w-full text-left"
+                  >
+                    <CoverArt
+                      src={pl.coverUrl || pl.songs.find((s) => s.imageUrl)?.imageUrl}
+                      alt={pl.name}
+                      accentColor={pl.accentColor}
+                      className="w-full aspect-square rounded-lg"
+                    />
+                  </button>
+                  {pl.badgeLabel ? (
+                    <span className="absolute left-2 top-2 px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[10px] font-bold text-[#1DB954]">
+                      {pl.badgeLabel}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => onPlayPlaylist(pl)}
+                    aria-label={`Play ${pl.name}`}
+                    className="hidden sm:flex absolute right-2 bottom-2 w-10 h-10 rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black items-center justify-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+                  >
+                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenPlaylist(pl.id)}
+                  className="text-left font-semibold text-[13px] sm:text-sm text-white truncate hover:underline"
+                >
+                  {pl.name}
+                </button>
+                <p className="mt-0.5 text-[11px] sm:text-xs text-zinc-400 line-clamp-2 flex-1">
+                  {pl.description}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {/* Mobile Compact Offline Downloads Banner (shown on mobile when offline downloads exist) */}
       {homeTab === 'all' && downloadedTracksCount > 0 ? (
         <button
@@ -609,7 +861,7 @@ export const HomeView = memo(function HomeView({
           </div>
 
           <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 -mx-4 px-4 pb-1 no-scrollbar sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
-            {autoPlaylists.map((pl) => {
+            {(classicAutoPlaylists.length > 0 ? classicAutoPlaylists : autoPlaylists).map((pl) => {
               const isDownloaded = downloadedPlaylistIds.has(pl.id);
               return (
                 <div

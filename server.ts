@@ -15,8 +15,14 @@ import { syncActiveConnectorsToPlaylists } from './src/server/scraper/playlistCo
 import { createScraperRouter } from './src/server/scraper/router.ts';
 import { SavedStreamStore } from './src/server/scraper/savedStreamStore.ts';
 import {
+  getDailyEngineStatus,
+  runDailySpotifyPlaylistEngine,
+  startDailyPlaylistScheduler,
+  stopDailyPlaylistScheduler,
+} from './src/server/dailyAutoPlaylistEngine.ts';
+import { assignDistinctPlaylistCovers } from './src/utils/dailyPlaylistEngine.ts';
+import {
   generateCustomAutoPlaylist,
-  getAutoPlaylists,
   getSpotifyTamilDirectory,
   getTamilArtistProfile,
   loadSpotifyDirectoryPlaylist,
@@ -170,19 +176,56 @@ async function startServer() {
     }
   });
 
-  // Fetch auto-curated Tamil playlists sourced from Spotify official playlists (pre-hydrated with saved stream links)
+  const hydrateDailyPayload = (data: Awaited<ReturnType<typeof runDailySpotifyPlaylistEngine>>) => {
+    const hydratedNew = savedStreamStore.hydratePlaylists([data.newSongsPlaylist])[0]!;
+    const hydratedMixes = savedStreamStore.hydratePlaylists(data.dailyMixes);
+    const distinctDaily = assignDistinctPlaylistCovers([hydratedNew, ...hydratedMixes]);
+    const finalNew = distinctDaily[0]!;
+    const finalMixes = distinctDaily.slice(1);
+    const dailyById = new Map(distinctDaily.map((pl) => [pl.id, pl]));
+    const hydratedPlaylists = savedStreamStore
+      .hydratePlaylists(data.playlists)
+      .map((pl) => dailyById.get(pl.id) ?? pl);
+
+    return {
+      playlists: hydratedPlaylists,
+      newSongsPlaylist: finalNew,
+      dailyMixes: finalMixes,
+      updatedSpotifyPlaylists: savedStreamStore.hydratePlaylists(data.updatedSpotifyPlaylists),
+      featuredSongs: savedStreamStore.hydrateSongs(data.featuredSongs),
+      engineStatus: data.engineStatus,
+    };
+  };
+
+  // Fetch auto-curated Tamil playlists, Daily Auto Mixes & New Tamil Songs synced from Spotify
   app.get('/api/tamil/playlists/auto', apiLimiter, async (req, res) => {
     try {
       const refresh = req.query.refresh === '1';
-      const data = await getAutoPlaylists(refresh);
-      return res.json({
-        playlists: savedStreamStore.hydratePlaylists(data.playlists),
-        featuredSongs: savedStreamStore.hydrateSongs(data.featuredSongs),
-      });
+      const data = await runDailySpotifyPlaylistEngine({ forceRefresh: refresh });
+      return res.json(hydrateDailyPayload(data));
     } catch (err) {
       console.error('Auto-playlist error:', err);
       return res.status(500).json({ error: 'Failed to load auto-playlists.' });
     }
+  });
+
+  // Trigger an explicit live Spotify visit & Daily Auto-Playlist creation run
+  app.post('/api/tamil/playlists/daily-sync', apiLimiter, async (_req, res) => {
+    try {
+      const data = await runDailySpotifyPlaylistEngine({
+        forceRefresh: true,
+        refreshNonce: String(Date.now()),
+      });
+      return res.json(hydrateDailyPayload(data));
+    } catch (err) {
+      console.error('Daily Spotify sync error:', err);
+      return res.status(500).json({ error: 'Failed to sync daily playlists from Spotify.' });
+    }
+  });
+
+  // Read current Daily Auto-Playlist Engine status
+  app.get('/api/tamil/playlists/engine-status', (_req, res) => {
+    return res.json({ engineStatus: getDailyEngineStatus() });
   });
 
   // Generate a custom Tamil auto-playlist from mood/composer/era rules
@@ -507,7 +550,7 @@ async function startServer() {
     try {
       const tracks = savedStreamStore.listSavedStreams(1000);
       const stats = savedStreamStore.getStats();
-      const auto = await getAutoPlaylists(false);
+      const auto = await runDailySpotifyPlaylistEngine({ forceRefresh: false });
       return res.json({
         version: 1,
         count: stats.count,
@@ -667,12 +710,14 @@ async function startServer() {
     httpServer.listen(PORT, HOST, () => {
       httpServer.off('error', reject);
       console.log(`IsaiStream server running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+      startDailyPlaylistScheduler();
       resolve();
     });
   });
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down IsaiStream server...`);
+    stopDailyPlaylistScheduler();
     const forceExitTimer = setTimeout(() => process.exit(0), 3000);
     forceExitTimer.unref();
     void (async () => {

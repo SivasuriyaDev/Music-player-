@@ -6,11 +6,19 @@ import {
 } from '../catalog/tamilCatalogData.ts';
 import type {
   AutoPlaylistRule,
+  DailyEngineSyncStatus,
   Playlist,
   Song,
   SpotifyDirectoryItem,
   SpotifySearchResult,
 } from '../types/music.ts';
+import {
+  assignDistinctPlaylistCovers,
+  buildDailyAutoMixes,
+  buildNewSongsPlaylist,
+  getLocalDateKey,
+  scoreTamilTrackFreshness,
+} from './dailyPlaylistEngine.ts';
 import {
   cleanJioSaavnTitle,
   decryptJioSaavnStreamUrls,
@@ -214,7 +222,11 @@ async function getLiveOrCuratedPool(forceRefresh = false): Promise<Song[]> {
 
   if (isNativeMobileRuntime()) {
     const seedIds = [
+      'sp-latest-tamil',
+      'sp-trending-now-tamil',
       'sp-hot-hits-tamil',
+      'sp-radar-tamil-2026',
+      'sp-latest-love-tamil',
       'sp-this-is-anirudh',
       'sp-this-is-rahman',
       'sp-this-is-yuvan',
@@ -277,28 +289,46 @@ async function getLiveOrCuratedPool(forceRefresh = false): Promise<Song[]> {
 
 export async function fallbackGetAutoPlaylists(refresh = false): Promise<{
   playlists: Playlist[];
+  newSongsPlaylist: Playlist;
+  dailyMixes: Playlist[];
+  updatedSpotifyPlaylists: Playlist[];
   featuredSongs: Song[];
+  engineStatus: DailyEngineSyncStatus;
 }> {
+  const dateKey = getLocalDateKey();
   if (!refresh && typeof window !== 'undefined') {
     try {
       const raw = window.localStorage.getItem(FALLBACK_AUTO_CACHE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as {
           expiresAt?: number;
+          dateKey?: string;
           playlists?: Playlist[];
+          newSongsPlaylist?: Playlist;
+          dailyMixes?: Playlist[];
+          updatedSpotifyPlaylists?: Playlist[];
           featuredSongs?: Song[];
+          engineStatus?: DailyEngineSyncStatus;
         };
         if (
           parsed.expiresAt &&
           parsed.expiresAt > Date.now() &&
+          parsed.dateKey === dateKey &&
           Array.isArray(parsed.playlists) &&
           parsed.playlists.length > 0 &&
+          parsed.newSongsPlaylist &&
+          Array.isArray(parsed.dailyMixes) &&
           Array.isArray(parsed.featuredSongs) &&
-          parsed.featuredSongs.length > 0
+          parsed.featuredSongs.length > 0 &&
+          parsed.engineStatus
         ) {
           return {
             playlists: parsed.playlists,
+            newSongsPlaylist: parsed.newSongsPlaylist,
+            dailyMixes: parsed.dailyMixes,
+            updatedSpotifyPlaylists: parsed.updatedSpotifyPlaylists ?? [],
             featuredSongs: parsed.featuredSongs,
+            engineStatus: parsed.engineStatus,
           };
         }
       }
@@ -308,7 +338,26 @@ export async function fallbackGetAutoPlaylists(refresh = false): Promise<{
   }
 
   const pool = await getLiveOrCuratedPool(refresh);
-  const playlists = AUTO_PLAYLIST_DEFINITIONS.map((def) => {
+  const nowIso = new Date().toISOString();
+  const freshPool = pool.filter((s) => Number.parseInt(s.year || '0', 10) >= 2024);
+  const rawNewSongsPlaylist = buildNewSongsPlaylist({
+    dateKey,
+    freshSongs: freshPool.length > 0 ? freshPool : pool,
+    visitedSourcesCount: isNativeMobileRuntime() ? 5 : 1,
+    refreshNonce: refresh ? String(Date.now()) : '0',
+    nowIso,
+  });
+  const rawDailyMixes = buildDailyAutoMixes({
+    dateKey,
+    freshPool: freshPool.length > 0 ? freshPool : pool,
+    catalogPool: pool,
+    refreshNonce: refresh ? String(Date.now()) : '0',
+    nowIso,
+  });
+  const distinctDaily = assignDistinctPlaylistCovers([rawNewSongsPlaylist, ...rawDailyMixes]);
+  const newSongsPlaylist = distinctDaily[0]!;
+  const dailyMixes = distinctDaily.slice(1);
+  const classicAuto = AUTO_PLAYLIST_DEFINITIONS.map((def) => {
     const built = buildAutoPlaylist(def, pool);
     if (def.spotifyPlaylistId) {
       built.spotifyPlaylistId = def.spotifyPlaylistId;
@@ -320,7 +369,26 @@ export async function fallbackGetAutoPlaylists(refresh = false): Promise<{
     return built;
   });
 
-  const featuredSongs = deduplicateSongs(playlists.flatMap((p) => p.songs)).slice(0, 24);
+  const playlists = [newSongsPlaylist, ...dailyMixes, ...classicAuto];
+  const featuredSongs = deduplicateSongs([
+    ...newSongsPlaylist.songs,
+    ...dailyMixes.flatMap((m) => m.songs.slice(0, 5)),
+    ...pool,
+  ])
+    .sort((a, b) => scoreTamilTrackFreshness(b) - scoreTamilTrackFreshness(a))
+    .slice(0, 30);
+
+  const engineStatus: DailyEngineSyncStatus = {
+    dateKey,
+    lastSyncedAt: nowIso,
+    nextAutoSyncAt: new Date(Date.now() + CACHE_TTL_MS).toISOString(),
+    spotifyPlaylistsVisited: [],
+    newSongsCount: newSongsPlaylist.songs.length,
+    updatedPlaylistsCount: 0,
+    dailyMixesCount: dailyMixes.length,
+    totalUniqueSongs: pool.length,
+    sourceMode: isNativeMobileRuntime() ? 'spotify-live' : 'fallback',
+  };
 
   if (typeof window !== 'undefined') {
     try {
@@ -328,8 +396,13 @@ export async function fallbackGetAutoPlaylists(refresh = false): Promise<{
         FALLBACK_AUTO_CACHE_KEY,
         JSON.stringify({
           expiresAt: Date.now() + CACHE_TTL_MS,
+          dateKey,
           playlists,
+          newSongsPlaylist,
+          dailyMixes,
+          updatedSpotifyPlaylists: [],
           featuredSongs,
+          engineStatus,
         })
       );
     } catch {
@@ -337,7 +410,14 @@ export async function fallbackGetAutoPlaylists(refresh = false): Promise<{
     }
   }
 
-  return { playlists, featuredSongs };
+  return {
+    playlists,
+    newSongsPlaylist,
+    dailyMixes,
+    updatedSpotifyPlaylists: [],
+    featuredSongs,
+    engineStatus,
+  };
 }
 
 export function fallbackGetSpotifyDirectory(): SpotifyDirectoryItem[] {

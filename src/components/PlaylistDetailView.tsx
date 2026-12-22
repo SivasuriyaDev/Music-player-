@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileDown,
   Loader2,
   Pause,
@@ -20,6 +21,7 @@ import {
   formatTotalPlaylistDuration,
   generateM3UPlaylist,
   generateSpotifyCopyText,
+  sanitizeHttpUrl,
 } from '../utils/tamilPlaylistEngine';
 import { CoverArt } from './CoverArt';
 import { TrackTable } from './TrackTable';
@@ -145,11 +147,13 @@ export const PlaylistDetailView = memo(function PlaylistDetailView({
         />
         <div className="flex-1 min-w-0">
           <p className="hidden sm:block text-xs font-medium text-white/90">
-            {playlist.isSpotifyMatched
-              ? 'Public Playlist'
-              : playlist.isAuto
-                ? 'Made For You'
-                : 'Playlist'}
+            {playlist.badgeLabel
+              ? playlist.badgeLabel
+              : playlist.isSpotifyMatched
+                ? 'Public Playlist'
+                : playlist.isAuto
+                  ? 'Made For You'
+                  : 'Playlist'}
           </p>
           <h1 className="sm:mt-2 font-display text-2xl sm:text-5xl font-extrabold text-white tracking-tight text-balance leading-[1.1]">
             {playlist.name}
@@ -168,6 +172,20 @@ export const PlaylistDetailView = memo(function PlaylistDetailView({
             <span className="text-white/75 font-mono-tabular">
               {playlist.songs.length} songs, {formatTotalPlaylistDuration(playlist.songs)}
             </span>
+            {sanitizeHttpUrl(playlist.spotifyUrl) ? (
+              <>
+                <span aria-hidden="true" className="text-white/60">·</span>
+                <a
+                  href={sanitizeHttpUrl(playlist.spotifyUrl)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1DB954] hover:underline"
+                >
+                  <span>Spotify</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </>
+            ) : null}
             {isPlaylistDownloaded ? (
               <>
                 <span aria-hidden="true" className="text-white/60">·</span>
