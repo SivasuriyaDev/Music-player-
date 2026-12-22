@@ -82,6 +82,11 @@ import {
 } from './utils/nativeMediaBridge';
 import { setPlaybackClock } from './utils/playbackClock';
 import {
+  decidePlaybackErrorAction,
+  getUpcomingUnresolvedTracks,
+  isDirectCorsSupportedAudioHost,
+} from './utils/playbackRecovery';
+import {
   formatTotalPlaylistDuration,
   isPreviewStreamUrl,
   preferTrackArtwork,
@@ -227,7 +232,13 @@ function resolvePlayableAudioHref(rawUrl: string): { href: string; corsSafe: boo
     if (parsed.origin === window.location.origin) {
       return { href: parsed.href, corsSafe: true };
     }
-    if (!isNativeMobileRuntime() && parsed.protocol === 'https:') {
+    if (isNativeMobileRuntime()) {
+      if (isDirectCorsSupportedAudioHost(parsed.hostname)) {
+        return { href: parsed.href, corsSafe: true };
+      }
+      return { href: resolved, corsSafe: false };
+    }
+    if (parsed.protocol === 'https:') {
       return {
         href: resolveApiUrl(`/api/tamil/stream-audio?url=${encodeURIComponent(parsed.href)}`),
         corsSafe: true,
@@ -415,6 +426,8 @@ export default function App() {
   const playlistDownloadAbortRef = useRef<AbortController | null>(null);
 
   const [resolvingSongId, setResolvingSongId] = useState<string | null>(null);
+  const resolvingSongIdRef = useRef<string | null>(null);
+  resolvingSongIdRef.current = resolvingSongId;
   const playSeqRef = useRef(0);
 
   // Search state
@@ -435,6 +448,12 @@ export default function App() {
   const hlsRecoveryAttemptedRef = useRef<Set<string>>(new Set());
   const audioRecoveryAttemptedRef = useRef<Set<string>>(new Set());
   const failedStreamUrlsRef = useRef<Set<string>>(new Set());
+  const consecutivePlaybackErrorsRef = useRef(0);
+  const recoveringSongIdRef = useRef<string | null>(null);
+  const prefetchingIdsRef = useRef<Set<string>>(new Set());
+  const lastPrefetchBucketRef = useRef('');
+  const bypassOfflineSongIdsRef = useRef<Set<string>>(new Set());
+  const [offlineBypassVersion, setOfflineBypassVersion] = useState(0);
   const downloadingIdsRef = useRef<Set<string>>(new Set());
   const originalQueueRef = useRef<Song[]>(initialResume?.queue ?? []);
 
@@ -670,7 +689,14 @@ export default function App() {
 
   const isTrackPlayable = useCallback(
     (song?: Song | null): boolean => {
-      return Boolean(song && (song.streamUrl || isSongDownloaded(song)));
+      if (!song) return false;
+      const offlineReady = isSongDownloaded(song) && !bypassOfflineSongIdsRef.current.has(song.id);
+      const validOnline =
+        Boolean(song.streamUrl) &&
+        !isBrokenPlaceholderUrl(song.streamUrl) &&
+        !isPreviewStreamUrl(song.streamUrl) &&
+        !failedStreamUrlsRef.current.has(song.streamUrl);
+      return validOnline || offlineReady;
     },
     [isSongDownloaded]
   );
@@ -692,7 +718,7 @@ export default function App() {
           return upgradedImg !== song.imageUrl ? { ...song, imageUrl: upgradedImg } : song;
         }
         if (!resolved || !resolved.streamUrl || failedStreamUrlsRef.current.has(resolved.streamUrl)) {
-          return song;
+          return song.streamUrl ? { ...song, streamUrl: '', isHls: false } : song;
         }
         const isGaana = resolved.playbackType === 'gaana-hls';
         const isJioSaavn = resolved.playbackType === 'jiosaavn-aac';
@@ -1026,6 +1052,13 @@ export default function App() {
       if (document.visibilityState === 'hidden') {
         flushResume();
       }
+      if (isPlayingRef.current) {
+        dspProcessorRef.current?.setKeepActive(true);
+        void dspProcessorRef.current?.resumeIfNeeded();
+        if (audioRef.current?.ended) {
+          handleAudioEndedRef.current();
+        }
+      }
     };
     document.addEventListener('visibilitychange', onVisChange);
     window.addEventListener('pagehide', flushResume);
@@ -1159,7 +1192,9 @@ export default function App() {
   }, []);
 
   // Sync HTML5 <audio> & HLS.js + Offline IndexedDB Playback Engine
-  const currentSongIsOffline = isSongDownloaded(resolvedCurrentSong);
+  const currentSongIsOffline =
+    isSongDownloaded(resolvedCurrentSong) &&
+    Boolean(resolvedCurrentSong && !bypassOfflineSongIdsRef.current.has(resolvedCurrentSong.id));
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -1229,17 +1264,20 @@ export default function App() {
           applyPendingResumeSeek(audio);
           if (isPlayingRef.current) {
             ensureDspAttachedAndSynced(true);
+            dspProcessorRef.current?.setKeepActive(true);
             audio
               .play()
               .then(() => {
                 if (!cancelled) isTransitioningAudioRef.current = false;
               })
               .catch((err) => {
-                if (err?.name !== 'AbortError') {
-                  isTransitioningAudioRef.current = false;
-                }
+                if (err?.name === 'AbortError') return;
+                isTransitioningAudioRef.current = false;
                 if (err?.name === 'NotAllowedError') {
                   setIsPlaying(false);
+                  setAudioError('Tap Play to resume audio.');
+                } else {
+                  void handlePlaybackFailureRef.current(resolvedCurrentSong, 'hls-play-error');
                 }
               });
           } else {
@@ -1263,38 +1301,7 @@ export default function App() {
             hlsRef.current = null;
           }
 
-          // Auto-recover expired Gaana Akamai HMAC tokens once per track
-          if (!hlsRecoveryAttemptedRef.current.has(resolvedCurrentSong.id)) {
-            hlsRecoveryAttemptedRef.current.add(resolvedCurrentSong.id);
-            void fetchResolvedAudioForSong(resolvedCurrentSong, true).then(({ binding }) => {
-              if (cancelled || !binding?.streamUrl) {
-                setAudioError('Audio stream interrupted. Tap Play to retry.');
-                return;
-              }
-              setCurrentSong((prev) =>
-                prev && prev.id === resolvedCurrentSong.id
-                  ? {
-                      ...prev,
-                      streamUrl: binding.streamUrl,
-                      isHls: Boolean(binding.isHls) || binding.playbackType === 'gaana-hls',
-                      sourceType:
-                        binding.playbackType === 'gaana-hls'
-                          ? 'gaana-hls'
-                          : binding.playbackType === 'jiosaavn-aac'
-                            ? 'jiosaavn-aac'
-                            : 'custom-audio',
-                      sourceLabel: binding.sourceLabel,
-                      bitrateLabel: binding.bitrateLabel,
-                      imageUrl: preferTrackArtwork(prev.imageUrl, binding.imageUrl),
-                    }
-                  : prev
-              );
-              setAudioError(null);
-            });
-            return;
-          }
-
-          setAudioError('Audio stream interrupted. Tap Play to retry or select another track.');
+          void handlePlaybackFailureRef.current(resolvedCurrentSong, 'hls-fatal');
         });
         return;
       }
@@ -1315,17 +1322,20 @@ export default function App() {
 
       if (isPlayingRef.current) {
         ensureDspAttachedAndSynced(corsSafe);
+        dspProcessorRef.current?.setKeepActive(true);
         audio
           .play()
           .then(() => {
             if (!cancelled) isTransitioningAudioRef.current = false;
           })
           .catch((err) => {
-            if (err?.name !== 'AbortError') {
-              isTransitioningAudioRef.current = false;
-            }
+            if (err?.name === 'AbortError') return;
+            isTransitioningAudioRef.current = false;
             if (err?.name === 'NotAllowedError') {
               setIsPlaying(false);
+              setAudioError('Tap Play to resume audio.');
+            } else {
+              void handlePlaybackFailureRef.current(resolvedCurrentSong, 'direct-play-error');
             }
           });
       } else {
@@ -1428,7 +1438,13 @@ export default function App() {
               isTransitioningAudioRef.current = false;
               hls.destroy();
               if (hlsRef.current === hls) hlsRef.current = null;
-              setAudioError('Unable to play cached offline audio for this track.');
+              bypassOfflineSongIdsRef.current.add(resolvedCurrentSong.id);
+              if (resolvedCurrentSong.streamUrl) {
+                startOnlinePlayback();
+              } else {
+                setOfflineBypassVersion((v) => v + 1);
+                void handlePlaybackFailureRef.current(resolvedCurrentSong, 'offline-hls-error');
+              }
             });
             return;
           }
@@ -1457,13 +1473,14 @@ export default function App() {
     resolvedCurrentSong?.streamUrl,
     resolvedCurrentSong?.isHls,
     currentSongIsOffline,
-    fetchResolvedAudioForSong,
+    offlineBypassVersion,
     applyPendingResumeSeek,
     runInternalAudioTransition,
   ]);
 
   useEffect(() => {
     const audio = audioRef.current;
+    dspProcessorRef.current?.setKeepActive(isPlaying);
     if (!audio || !resolvedCurrentSong) return;
 
     if (!resolvedCurrentSong.streamUrl && !currentSongIsOffline) {
@@ -1491,10 +1508,12 @@ export default function App() {
         audio.currentSrc.startsWith(window.location.origin);
       ensureDspAttachedAndSynced(hasCors);
       audio.play().catch((err) => {
+        if (err?.name === 'AbortError') return;
         if (err?.name === 'NotAllowedError') {
           setIsPlaying(false);
-        } else if (err?.name !== 'AbortError' && !hlsRef.current) {
-          setAudioError('Audio paused or unavailable right now.');
+          setAudioError('Tap Play to resume audio.');
+        } else if (!hlsRef.current) {
+          void handlePlaybackFailureRef.current(resolvedCurrentSong, 'resume-error');
         }
       });
     } else {
@@ -2226,13 +2245,27 @@ export default function App() {
   const prefetchNextTrack = useCallback(
     (current: Song, songQueue: Song[]) => {
       if (songQueue.length < 2) return;
-      const idx = songQueue.findIndex((s) => s.id === current.id);
-      const nextTrack = idx >= 0 ? songQueue[(idx + 1) % songQueue.length] : songQueue[0];
-      if (!nextTrack || nextTrack.id === current.id) return;
-      const resolvedNext = resolveSingleSong(nextTrack) ?? nextTrack;
-      if (!isTrackPlayable(resolvedNext)) {
-        void fetchResolvedAudioForSong(resolvedNext);
-      }
+      const upcoming = getUpcomingUnresolvedTracks(
+        songQueue,
+        current.id,
+        (candidate) => isTrackPlayable(resolveSingleSong(candidate) ?? candidate),
+        3
+      );
+      if (upcoming.length === 0) return;
+
+      void (async () => {
+        for (const target of upcoming) {
+          if (prefetchingIdsRef.current.has(target.id)) continue;
+          const latestResolved = resolveSingleSong(target) ?? target;
+          if (isTrackPlayable(latestResolved)) continue;
+          prefetchingIdsRef.current.add(target.id);
+          try {
+            await fetchResolvedAudioForSong(latestResolved);
+          } finally {
+            prefetchingIdsRef.current.delete(target.id);
+          }
+        }
+      })();
     },
     [resolveSingleSong, isTrackPlayable, fetchResolvedAudioForSong]
   );
@@ -2241,7 +2274,7 @@ export default function App() {
     async (
       song: Song,
       songQueue?: Song[],
-      options: { autoAdvanceOnMiss?: boolean } = {}
+      options: { autoAdvanceOnMiss?: boolean; preservePlaying?: boolean } = {}
     ) => {
       const seq = ++playSeqRef.current;
       const effectiveQueue = songQueue && songQueue.length > 0 ? songQueue : [song];
@@ -2262,15 +2295,18 @@ export default function App() {
 
       try {
         for (let offset = 0; offset < maxAttempts; offset += 1) {
-          const candidate =
+          const rawCandidate =
             offset === 0
               ? song
               : effectiveQueue[(startIdx + offset) % effectiveQueue.length] ?? song;
+          const candidate = resolveSingleSong(rawCandidate) ?? rawCandidate;
           activeCandidate = candidate;
           if (playSeqRef.current !== seq) return;
 
           setCurrentSong(candidate);
-          setIsPlaying(false);
+          if (!options.preservePlaying) {
+            setIsPlaying(false);
+          }
           setAudioError(null);
           setResolvingSongId(candidate.id);
           recordRecentSong(candidate);
@@ -2308,6 +2344,7 @@ export default function App() {
           }
         }
 
+        setIsPlaying(false);
         setAudioError(`Could not stream "${activeCandidate.title}". Please try another track.`);
         showToast(`"${activeCandidate.title}" is currently unavailable.`);
       } finally {
@@ -2316,7 +2353,7 @@ export default function App() {
         }
       }
     },
-    [isTrackPlayable, fetchResolvedAudioForSong, prefetchNextTrack, recordRecentSong, showToast]
+    [resolveSingleSong, isTrackPlayable, fetchResolvedAudioForSong, prefetchNextTrack, recordRecentSong, showToast]
   );
 
   const ensureNotificationPermission = useCallback(
@@ -2395,6 +2432,8 @@ export default function App() {
     (song: Song, songQueue: Song[], sourcePlaylist?: PlayingPlaylistContext | null) => {
       const resolved = resolveSingleSong(song) ?? song;
       const rawNextQueue = songQueue.length > 0 ? songQueue : [resolved];
+      consecutivePlaybackErrorsRef.current = 0;
+      bypassOfflineSongIdsRef.current.delete(resolved.id);
       hlsRecoveryAttemptedRef.current.delete(resolved.id);
       audioRecoveryAttemptedRef.current.delete(resolved.id);
 
@@ -2427,7 +2466,7 @@ export default function App() {
         if (!isSameSong) {
           pendingResumeSeekRef.current = null;
         }
-        void resolveAndPlaySong(resolved, nextQueue);
+        void resolveAndPlaySong(resolved, nextQueue, { autoAdvanceOnMiss: true });
         return;
       }
 
@@ -2455,6 +2494,7 @@ export default function App() {
   const handlePlayPlaylist = useCallback(
     (playlist: Playlist, shuffle = false) => {
       if (playlist.songs.length === 0) return;
+      consecutivePlaybackErrorsRef.current = 0;
       const activeSong = resolvedCurrentSongRef.current;
       const samePlaylistContext = playingPlaylistRef.current?.id === playlist.id;
       setPlayingPlaylist({ id: playlist.id, name: playlist.name, kind: 'playlist' });
@@ -2477,6 +2517,7 @@ export default function App() {
       const firstPlayable = list.find(isTrackPlayable);
       const firstTrack = firstPlayable ?? list[0];
       if (!firstTrack) return;
+      bypassOfflineSongIdsRef.current.delete(firstTrack.id);
       hlsRecoveryAttemptedRef.current.delete(firstTrack.id);
       audioRecoveryAttemptedRef.current.delete(firstTrack.id);
       setIsShuffle(shuffle);
@@ -2506,33 +2547,50 @@ export default function App() {
     ]
   );
 
-  const handleNext = useCallback(() => {
-    const curQueue = resolvedQueueRef.current;
-    const curSong = resolvedCurrentSongRef.current;
-    if (curQueue.length === 0 || !curSong) return;
+  const handleNext = useCallback(
+    (options?: { fromAutoRecovery?: boolean }) => {
+      if (!options?.fromAutoRecovery) {
+        consecutivePlaybackErrorsRef.current = 0;
+      }
+      const curQueue = resolvedQueueRef.current;
+      const curSong = resolvedCurrentSongRef.current;
+      if (curQueue.length === 0 || !curSong) return;
 
-    const idx = curQueue.findIndex((s) => s.id === curSong.id);
-    const nextIdx = idx >= 0 ? (idx + 1) % curQueue.length : 0;
-    const nextSong = curQueue[nextIdx];
-    if (!nextSong) return;
+      if (curQueue.length === 1 && options?.fromAutoRecovery) {
+        setIsPlaying(false);
+        setAudioError('Playback failed. Tap Play to retry.');
+        return;
+      }
 
-    hlsRecoveryAttemptedRef.current.delete(nextSong.id);
-    audioRecoveryAttemptedRef.current.delete(nextSong.id);
-    pendingResumeSeekRef.current = null;
-    if (!isTrackPlayable(nextSong)) {
-      void resolveAndPlaySong(nextSong, curQueue, { autoAdvanceOnMiss: true });
-      return;
-    }
-    playSeqRef.current += 1;
-    setResolvingSongId(null);
-    setAudioError(null);
-    setCurrentSong(nextSong);
-    setIsPlaying(true);
-    recordRecentSong(nextSong);
-    prefetchNextTrack(nextSong, curQueue);
-  }, [isTrackPlayable, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]);
+      const idx = curQueue.findIndex((s) => s.id === curSong.id);
+      const nextIdx = idx >= 0 ? (idx + 1) % curQueue.length : 0;
+      const rawNextSong = curQueue[nextIdx];
+      if (!rawNextSong) return;
+      const nextSong = resolveSingleSong(rawNextSong) ?? rawNextSong;
+
+      hlsRecoveryAttemptedRef.current.delete(nextSong.id);
+      audioRecoveryAttemptedRef.current.delete(nextSong.id);
+      pendingResumeSeekRef.current = null;
+      if (!isTrackPlayable(nextSong)) {
+        void resolveAndPlaySong(nextSong, curQueue, {
+          autoAdvanceOnMiss: true,
+          preservePlaying: isPlayingRef.current || Boolean(options?.fromAutoRecovery),
+        });
+        return;
+      }
+      playSeqRef.current += 1;
+      setResolvingSongId(null);
+      setAudioError(null);
+      setCurrentSong(nextSong);
+      setIsPlaying(true);
+      recordRecentSong(nextSong);
+      prefetchNextTrack(nextSong, curQueue);
+    },
+    [resolveSingleSong, isTrackPlayable, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]
+  );
 
   const handlePrev = useCallback(() => {
+    consecutivePlaybackErrorsRef.current = 0;
     const curQueue = resolvedQueueRef.current;
     const curSong = resolvedCurrentSongRef.current;
     if (curQueue.length === 0 || !curSong) return;
@@ -2555,7 +2613,7 @@ export default function App() {
     audioRecoveryAttemptedRef.current.delete(prevSong.id);
     pendingResumeSeekRef.current = null;
     if (!isTrackPlayable(prevSong)) {
-      void resolveAndPlaySong(prevSong, curQueue);
+      void resolveAndPlaySong(prevSong, curQueue, { preservePlaying: isPlayingRef.current });
       return;
     }
     playSeqRef.current += 1;
@@ -2568,10 +2626,12 @@ export default function App() {
   }, [isTrackPlayable, resolveAndPlaySong, recordRecentSong, prefetchNextTrack]);
 
   const handleTogglePlayCurrent = useCallback(() => {
+    consecutivePlaybackErrorsRef.current = 0;
     const curSong = resolvedCurrentSongRef.current;
     const curQueue = resolvedQueueRef.current;
     if (!curSong) return;
     if (audioError) {
+      bypassOfflineSongIdsRef.current.delete(curSong.id);
       hlsRecoveryAttemptedRef.current.delete(curSong.id);
       audioRecoveryAttemptedRef.current.delete(curSong.id);
     }
@@ -2586,6 +2646,7 @@ export default function App() {
   }, [audioError, isTrackPlayable, resolveAndPlaySong, applyPendingResumeSeek]);
 
   const handleAudioEnded = useCallback(() => {
+    consecutivePlaybackErrorsRef.current = 0;
     const curSong = resolvedCurrentSongRef.current;
     const curQueue = resolvedQueueRef.current;
     if (repeatMode === 'one') {
@@ -2609,6 +2670,8 @@ export default function App() {
     handleNext();
   }, [repeatMode, isTrackPlayable, handleNext]);
 
+  const handleAudioEndedRef = useRef(handleAudioEnded);
+  handleAudioEndedRef.current = handleAudioEnded;
   const handleNextRef = useRef(handleNext);
   handleNextRef.current = handleNext;
   const handlePrevRef = useRef(handlePrev);
@@ -2617,6 +2680,131 @@ export default function App() {
   handleTogglePlayRef.current = handleTogglePlayCurrent;
   const handleSeekRef = useRef(handleSeek);
   handleSeekRef.current = handleSeek;
+
+  const handlePlaybackFailure = useCallback(
+    async (failedSong: Song, _reason: string) => {
+      const active = resolvedCurrentSongRef.current;
+      if (!active || active.id !== failedSong.id) return;
+      if (recoveringSongIdRef.current === failedSong.id) return;
+
+      const el = audioRef.current;
+      const curTime = el?.currentTime ?? currentTimeRef.current;
+      const rawDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+      const dur = rawDur || durationRef.current || failedSong.durationSec || 0;
+
+      const decision = decidePlaybackErrorAction({
+        hasAttemptedStreamRefresh:
+          audioRecoveryAttemptedRef.current.has(failedSong.id) ||
+          hlsRecoveryAttemptedRef.current.has(failedSong.id),
+        consecutiveErrors: consecutivePlaybackErrorsRef.current,
+        queueLength: resolvedQueueRef.current.length,
+        currentTimeSec: curTime,
+        durationSec: dur,
+        allowSkip: isPlayingRef.current,
+      });
+
+      if (decision === 'treat-as-ended') {
+        consecutivePlaybackErrorsRef.current = 0;
+        setAudioError(null);
+        handleAudioEndedRef.current();
+        return;
+      }
+
+      if (failedSong.streamUrl) {
+        failedStreamUrlsRef.current.add(failedSong.streamUrl);
+        const tk = buildClientTrackKey(failedSong.title, failedSong.artist);
+        setResolvedAudioBindings((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          if (next[failedSong.id]?.streamUrl === failedSong.streamUrl) {
+            delete next[failedSong.id];
+            changed = true;
+          }
+          if (tk && next[tk]?.streamUrl === failedSong.streamUrl) {
+            delete next[tk];
+            changed = true;
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      if (decision === 'refresh-stream') {
+        recoveringSongIdRef.current = failedSong.id;
+        audioRecoveryAttemptedRef.current.add(failedSong.id);
+        hlsRecoveryAttemptedRef.current.add(failedSong.id);
+        setResolvingSongId(failedSong.id);
+        setAudioError('Refreshing audio stream...');
+
+        try {
+          const { binding } = await fetchResolvedAudioForSong(failedSong, true);
+          if (resolvedCurrentSongRef.current?.id !== failedSong.id) return;
+
+          if (binding?.streamUrl && !failedStreamUrlsRef.current.has(binding.streamUrl)) {
+            setCurrentSong((prev) =>
+              prev && prev.id === failedSong.id
+                ? {
+                    ...prev,
+                    streamUrl: binding.streamUrl,
+                    isHls: Boolean(binding.isHls) || binding.playbackType === 'gaana-hls',
+                    sourceType:
+                      binding.playbackType === 'gaana-hls'
+                        ? 'gaana-hls'
+                        : binding.playbackType === 'jiosaavn-aac'
+                          ? 'jiosaavn-aac'
+                          : 'custom-audio',
+                    sourceLabel: binding.sourceLabel,
+                    bitrateLabel: binding.bitrateLabel,
+                    imageUrl: preferTrackArtwork(prev.imageUrl, binding.imageUrl),
+                  }
+                : prev
+            );
+            setAudioError(null);
+            setIsPlaying(true);
+            return;
+          }
+        } finally {
+          if (recoveringSongIdRef.current === failedSong.id) {
+            recoveringSongIdRef.current = null;
+          }
+          setResolvingSongId((prev) => (prev === failedSong.id ? null : prev));
+        }
+
+        const afterRefresh = decidePlaybackErrorAction({
+          hasAttemptedStreamRefresh: true,
+          consecutiveErrors: consecutivePlaybackErrorsRef.current,
+          queueLength: resolvedQueueRef.current.length,
+          currentTimeSec: curTime,
+          durationSec: dur,
+          allowSkip: isPlayingRef.current,
+        });
+        if (afterRefresh === 'skip-next') {
+          consecutivePlaybackErrorsRef.current += 1;
+          setAudioError(null);
+          showToast(`Skipping unavailable track "${failedSong.title}"`);
+          handleNextRef.current({ fromAutoRecovery: true });
+          return;
+        }
+        setIsPlaying(false);
+        setAudioError('Playback unavailable right now. Tap Play to retry or select another track.');
+        return;
+      }
+
+      if (decision === 'skip-next') {
+        consecutivePlaybackErrorsRef.current += 1;
+        setAudioError(null);
+        showToast(`Skipping unavailable track "${failedSong.title}"`);
+        handleNextRef.current({ fromAutoRecovery: true });
+        return;
+      }
+
+      setIsPlaying(false);
+      setAudioError('Playback unavailable right now. Tap Play to retry or select another track.');
+    },
+    [fetchResolvedAudioForSong, showToast]
+  );
+
+  const handlePlaybackFailureRef = useRef(handlePlaybackFailure);
+  handlePlaybackFailureRef.current = handlePlaybackFailure;
 
   const shouldRunMediaAction = useCallback((key: string) => {
     const now = Date.now();
@@ -3348,7 +3536,8 @@ export default function App() {
       {/* Shared HTML5 Audio Element */}
       <audio
         ref={audioRef}
-        preload="metadata"
+        playsInline
+        preload="auto"
         onTimeUpdate={() => {
           const el = audioRef.current;
           if (!el) return;
@@ -3369,6 +3558,19 @@ export default function App() {
             lastPositionSyncAtRef.current = now;
             syncMediaSessionPosition(el);
           }
+          const activeSong = resolvedCurrentSongRef.current;
+          if (
+            activeSong &&
+            Number.isFinite(el.duration) &&
+            el.duration > 15 &&
+            el.duration - el.currentTime <= 25
+          ) {
+            const bucket = `${activeSong.id}:${Math.floor((el.duration - el.currentTime) / 8)}`;
+            if (lastPrefetchBucketRef.current !== bucket) {
+              lastPrefetchBucketRef.current = bucket;
+              prefetchNextTrack(activeSong, resolvedQueueRef.current);
+            }
+          }
         }}
         onLoadedMetadata={() => {
           const el = audioRef.current;
@@ -3381,8 +3583,22 @@ export default function App() {
           syncMediaSessionPosition(el);
         }}
         onCanPlay={() => {
-          if (audioRef.current) {
-            applyPendingResumeSeek(audioRef.current);
+          const el = audioRef.current;
+          if (!el) return;
+          applyPendingResumeSeek(el);
+          if (
+            !isTransitioningAudioRef.current &&
+            isPlayingRef.current &&
+            el.paused &&
+            !el.ended &&
+            !el.error
+          ) {
+            const hasCors =
+              el.crossOrigin === 'anonymous' ||
+              el.currentSrc.startsWith('blob:') ||
+              el.currentSrc.startsWith(window.location.origin);
+            ensureDspAttachedAndSynced(hasCors);
+            el.play().catch(() => {});
           }
         }}
         onPlay={() => {
@@ -3393,6 +3609,7 @@ export default function App() {
             }
             applyPendingResumeSeek(el);
             syncMediaSessionPosition(el);
+            dspProcessorRef.current?.setKeepActive(true);
             const activeSong = resolvedCurrentSongRef.current;
             if (activeSong) {
               void syncNativePlaybackNotification({
@@ -3412,7 +3629,9 @@ export default function App() {
         }}
         onPlaying={() => {
           isTransitioningAudioRef.current = false;
+          consecutivePlaybackErrorsRef.current = 0;
           setAudioError(null);
+          dspProcessorRef.current?.setKeepActive(true);
           const el = audioRef.current;
           if (el) {
             applyPendingResumeSeek(el);
@@ -3433,7 +3652,11 @@ export default function App() {
         }}
         onPause={() => {
           const el = audioRef.current;
-          const transitioning = suppressAudioEventsRef.current || isTransitioningAudioRef.current;
+          const transitioning =
+            suppressAudioEventsRef.current ||
+            isTransitioningAudioRef.current ||
+            Boolean(resolvingSongIdRef.current) ||
+            Boolean(recoveringSongIdRef.current);
           if (el) {
             if (!transitioning) {
               persistPlaybackSnapshot(el.currentTime);
@@ -3466,45 +3689,21 @@ export default function App() {
         onEnded={handleAudioEnded}
         onError={() => {
           isTransitioningAudioRef.current = false;
-          if (hlsRef.current || currentSongIsOffline) return;
-          if (resolvedCurrentSong && resolvedCurrentSong.streamUrl) {
-            failedStreamUrlsRef.current.add(resolvedCurrentSong.streamUrl);
-            if (!audioRecoveryAttemptedRef.current.has(resolvedCurrentSong.id)) {
-              audioRecoveryAttemptedRef.current.add(resolvedCurrentSong.id);
-              setAudioError('Refreshing audio stream...');
-              void fetchResolvedAudioForSong(resolvedCurrentSong, true).then(({ binding }) => {
-                if (!binding) {
-                  setAudioError('Playback failed. Please try another track.');
-                  return;
-                }
-                if (binding.streamUrl && binding.streamUrl !== resolvedCurrentSong.streamUrl) {
-                  setCurrentSong((prev) =>
-                    prev && prev.id === resolvedCurrentSong.id
-                      ? {
-                          ...prev,
-                          streamUrl: binding.streamUrl,
-                          isHls: Boolean(binding.isHls) || binding.playbackType === 'gaana-hls',
-                          sourceType:
-                            binding.playbackType === 'gaana-hls'
-                              ? 'gaana-hls'
-                              : binding.playbackType === 'jiosaavn-aac'
-                                ? 'jiosaavn-aac'
-                                : 'custom-audio',
-                          sourceLabel: binding.sourceLabel,
-                          bitrateLabel: binding.bitrateLabel,
-                          imageUrl: preferTrackArtwork(prev.imageUrl, binding.imageUrl),
-                        }
-                      : prev
-                  );
-                  setAudioError(null);
-                  setIsPlaying(true);
-                } else {
-                  setAudioError('Playback failed. Please try another track.');
-                }
-              });
-              return;
+          if (hlsRef.current) return;
+          const activeSong = resolvedCurrentSongRef.current;
+          if (!activeSong) return;
+
+          if (currentSongIsOffline) {
+            bypassOfflineSongIdsRef.current.add(activeSong.id);
+            setOfflineBypassVersion((v) => v + 1);
+            if (!activeSong.streamUrl) {
+              void handlePlaybackFailureRef.current(activeSong, 'offline-audio-error');
             }
-            setAudioError('Playback failed. Tap Play to retry or pick another song.');
+            return;
+          }
+
+          if (activeSong.streamUrl) {
+            void handlePlaybackFailureRef.current(activeSong, 'audio-element-error');
           }
         }}
       />

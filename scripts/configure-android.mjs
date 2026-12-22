@@ -128,10 +128,12 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import androidx.core.content.ContextCompat;
@@ -185,6 +187,8 @@ public class IsaiMediaService extends Service {
     private MediaSession mediaSession;
     private NotificationManager notificationManager;
     private boolean hasStartedForeground = false;
+    private PowerManager.WakeLock cpuWakeLock = null;
+    private WifiManager.WifiLock wifiLock = null;
 
     private final ExecutorService artExecutor = Executors.newSingleThreadExecutor();
     private String loadedArtworkUrl = "";
@@ -389,6 +393,41 @@ public class IsaiMediaService extends Service {
                 new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
                 ContextCompat.RECEIVER_EXPORTED
         );
+
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+            cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IsaiStream::PlaybackWakeLock");
+            cpuWakeLock.setReferenceCounted(false);
+        }
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wm != null) {
+            int lockMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            wifiLock = wm.createWifiLock(lockMode, "IsaiStream::PlaybackWifiLock");
+            wifiLock.setReferenceCounted(false);
+        }
+    }
+
+    private void updateBackgroundLocks(boolean active) {
+        try {
+            if (active) {
+                if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+                    cpuWakeLock.acquire(4 * 60 * 60 * 1000L);
+                }
+                if (wifiLock != null && !wifiLock.isHeld()) {
+                    wifiLock.acquire();
+                }
+            } else {
+                if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                    cpuWakeLock.release();
+                }
+                if (wifiLock != null && wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -452,6 +491,7 @@ public class IsaiMediaService extends Service {
         mediaSession.setMetadata(metaBuilder.build());
         mediaSession.setActive(true);
 
+        updateBackgroundLocks(lastIsPlaying);
         Notification notification = buildMediaNotification(art);
         if (lastIsPlaying || !hasStartedForeground) {
             try {
@@ -594,6 +634,7 @@ public class IsaiMediaService extends Service {
     public void onDestroy() {
         runningInstance = null;
         hasStartedForeground = false;
+        updateBackgroundLocks(false);
         try {
             unregisterReceiver(noisyReceiver);
         } catch (Exception ignored) {
@@ -771,6 +812,14 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings settings = this.bridge.getWebView().getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().resumeTimers();
         }
     }
 

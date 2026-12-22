@@ -367,11 +367,18 @@ async function startServer() {
         reqHeaders.Range = req.headers.range;
       }
 
-      const upstream = await fetch(rawUrl, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers: reqHeaders,
-        signal: AbortSignal.timeout(12000),
-      });
+      const connectCtrl = new AbortController();
+      const connectTimer = setTimeout(() => connectCtrl.abort(), 12000);
+      let upstream: globalThis.Response;
+      try {
+        upstream = await fetch(rawUrl, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          headers: reqHeaders,
+          signal: connectCtrl.signal,
+        });
+      } finally {
+        clearTimeout(connectTimer);
+      }
 
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: 'Upstream Gaana CDN stream unavailable.' });
@@ -450,11 +457,18 @@ async function startServer() {
         reqHeaders.Range = req.headers.range;
       }
 
-      const upstream = await fetch(parsed.href, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers: reqHeaders,
-        signal: AbortSignal.timeout(20000),
-      });
+      const connectCtrl = new AbortController();
+      const connectTimer = setTimeout(() => connectCtrl.abort(), 15000);
+      let upstream: globalThis.Response;
+      try {
+        upstream = await fetch(parsed.href, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          headers: reqHeaders,
+          signal: connectCtrl.signal,
+        });
+      } finally {
+        clearTimeout(connectTimer);
+      }
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: 'Failed to stream remote audio.' });
       }
@@ -487,7 +501,9 @@ async function startServer() {
         }
       });
       res.on('close', () => {
-        nodeStream.destroy();
+        if (!res.writableEnded) {
+          nodeStream.destroy();
+        }
       });
       nodeStream.pipe(res);
       return;

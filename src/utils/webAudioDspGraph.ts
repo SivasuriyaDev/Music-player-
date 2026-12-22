@@ -119,6 +119,7 @@ export class WebAudioDspProcessor {
 
   private lastTubeKey = '';
   private failed = false;
+  private keepActive = false;
 
   public isInitialized(): boolean {
     return Boolean(this.ctx && this.source);
@@ -128,8 +129,15 @@ export class WebAudioDspProcessor {
     return this.analyser;
   }
 
+  public setKeepActive(active: boolean): void {
+    this.keepActive = active;
+    if (active) {
+      void this.resumeIfNeeded();
+    }
+  }
+
   public async resumeIfNeeded(): Promise<void> {
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
       try {
         await this.ctx.resume();
       } catch {
@@ -158,6 +166,14 @@ export class WebAudioDspProcessor {
 
     try {
       const ctx = new AudioCtx();
+      ctx.onstatechange = () => {
+        if (
+          this.keepActive &&
+          (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted')
+        ) {
+          void ctx.resume().catch(() => {});
+        }
+      };
       const source = ctx.createMediaElementSource(audioEl);
       this.ctx = ctx;
       this.source = source;
