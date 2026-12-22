@@ -15,6 +15,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sliders,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -58,6 +59,8 @@ interface FullScreenPlayerProps {
   onPlaySong: (song: Song, queue: Song[]) => void;
   onRequestAddToPlaylist: (song: Song) => void;
   onOpenPlayingPlaylist?: () => void;
+  dspActive?: boolean;
+  onOpenAudioStudio?: () => void;
 }
 
 export const FullScreenPlayer = memo(function FullScreenPlayer({
@@ -94,6 +97,8 @@ export const FullScreenPlayer = memo(function FullScreenPlayer({
   onPlaySong,
   onRequestAddToPlaylist,
   onOpenPlayingPlaylist,
+  dspActive = true,
+  onOpenAudioStudio,
 }: FullScreenPlayerProps) {
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [queueTab, setQueueTab] = useState<'queue' | 'recent'>('queue');
@@ -362,15 +367,30 @@ export const FullScreenPlayer = memo(function FullScreenPlayer({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => onRequestAddToPlaylist(song)}
-            aria-label={`Add ${song.title} to playlist`}
-            title="Add to playlist"
-            className="w-11 h-11 -mr-2 rounded-full text-zinc-200 hover:bg-white/10 active:bg-white/15 flex items-center justify-center transition-colors shrink-0"
-          >
-            <ListPlus className="w-5 h-5" />
-          </button>
+          <div className="flex items-center shrink-0 -mr-2">
+            {onOpenAudioStudio ? (
+              <button
+                type="button"
+                onClick={onOpenAudioStudio}
+                aria-label="Open Audio DSP Studio"
+                title="Audio DSP Studio"
+                className={`w-10 h-10 rounded-full hover:bg-white/10 active:bg-white/15 flex items-center justify-center transition-colors shrink-0 ${
+                  dspActive ? 'text-[#1DB954]' : 'text-zinc-200'
+                }`}
+              >
+                <Sliders className="w-5 h-5" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => onRequestAddToPlaylist(song)}
+              aria-label={`Add ${song.title} to playlist`}
+              title="Add to playlist"
+              className="w-10 h-10 rounded-full text-zinc-200 hover:bg-white/10 active:bg-white/15 flex items-center justify-center transition-colors shrink-0"
+            >
+              <ListPlus className="w-5 h-5" />
+            </button>
+          </div>
         </div>
       </div>
 

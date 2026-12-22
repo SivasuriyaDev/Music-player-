@@ -16,6 +16,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sliders,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -61,6 +62,8 @@ interface MusicPlayerViewProps {
   onOpenPlayingPlaylist?: () => void;
   onMinimize: () => void;
   onBrowseHome: () => void;
+  dspActive?: boolean;
+  onOpenAudioStudio?: () => void;
 }
 
 export const MusicPlayerView = memo(function MusicPlayerView({
@@ -98,6 +101,8 @@ export const MusicPlayerView = memo(function MusicPlayerView({
   onOpenPlayingPlaylist,
   onMinimize,
   onBrowseHome,
+  dspActive = true,
+  onOpenAudioStudio,
 }: MusicPlayerViewProps) {
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [queueTab, setQueueTab] = useState<'queue' | 'recent'>('queue');
@@ -205,15 +210,30 @@ export const MusicPlayerView = memo(function MusicPlayerView({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenFullScreen}
-          aria-label="Open full screen player"
-          title="Full screen"
-          className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
-        >
-          <Maximize2 className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenAudioStudio ? (
+            <button
+              type="button"
+              onClick={onOpenAudioStudio}
+              aria-label="Open Audio DSP Studio"
+              title="Audio DSP Studio"
+              className={`w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors shrink-0 ${
+                dspActive ? 'text-[#1DB954]' : 'text-white'
+              }`}
+            >
+              <Sliders className="w-4 h-4" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onOpenFullScreen}
+            aria-label="Open full screen player"
+            title="Full screen"
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Main Single-Viewport Stage (No Page Scroll) */}

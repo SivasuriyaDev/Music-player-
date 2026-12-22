@@ -13,6 +13,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sliders,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -51,6 +52,8 @@ interface PlayerBarProps {
   onOpenFullScreen: () => void;
   onOpenPlayerPage: () => void;
   onSelectArtist: (artistName: string) => void;
+  dspActive?: boolean;
+  onOpenAudioStudio?: () => void;
 }
 
 export const PlayerBar = memo(function PlayerBar({
@@ -82,6 +85,8 @@ export const PlayerBar = memo(function PlayerBar({
   onOpenFullScreen,
   onOpenPlayerPage,
   onSelectArtist,
+  dspActive = true,
+  onOpenAudioStudio,
 }: PlayerBarProps) {
   const { currentTime, duration } = usePlaybackClock();
   const hasAudio = Boolean(currentSong?.streamUrl) || isDownloaded;
@@ -162,6 +167,20 @@ export const PlayerBar = memo(function PlayerBar({
               </button>
 
               <div className="flex items-center shrink-0">
+                {onOpenAudioStudio ? (
+                  <button
+                    type="button"
+                    onClick={onOpenAudioStudio}
+                    aria-label="Open Audio DSP Studio"
+                    title="Audio DSP Studio"
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                      dspActive ? 'text-[#1DB954]' : 'text-zinc-300 active:text-white'
+                    }`}
+                  >
+                    <Sliders className="w-4 h-4" />
+                  </button>
+                ) : null}
+
                 <button
                   type="button"
                   disabled={isDownloading}
@@ -490,8 +509,28 @@ export const PlayerBar = memo(function PlayerBar({
           </div>
         </div>
 
-        {/* Right: Now Playing View, Queue Sidebar Toggle, Volume & Fullscreen */}
-        <div className="flex items-center justify-end gap-2 w-[300px]">
+        {/* Right: Audio DSP Studio, Now Playing View, Queue Sidebar Toggle, Volume & Fullscreen */}
+        <div className="flex items-center justify-end gap-2 w-[320px]">
+          {onOpenAudioStudio ? (
+            <button
+              type="button"
+              onClick={onOpenAudioStudio}
+              aria-label="Open Audio DSP Studio"
+              title={dspActive ? 'Audio DSP Studio (Active)' : 'Audio DSP Studio (Bypassed)'}
+              className={`relative p-1.5 rounded-full transition-colors ${
+                dspActive ? 'text-[#1DB954] hover:text-[#1ED760]' : 'text-[#B3B3B3] hover:text-white'
+              }`}
+            >
+              <Sliders className="w-4 h-4" />
+              {dspActive ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]"
+                />
+              ) : null}
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={onOpenPlayerPage}

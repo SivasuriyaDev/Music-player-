@@ -7,6 +7,7 @@ import {
   Music2,
   Plus,
   Search,
+  Sliders,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -30,6 +31,8 @@ interface SidebarProps {
   onNavigate: (view: ActiveView, playlistId?: string) => void;
   onOpenDownloads: () => void;
   onOpenAutoBuilder: () => void;
+  dspActive?: boolean;
+  onOpenAudioStudio?: () => void;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -46,6 +49,8 @@ export const Sidebar = memo(function Sidebar({
   onNavigate,
   onOpenDownloads,
   onOpenAutoBuilder,
+  dspActive = true,
+  onOpenAudioStudio,
 }: SidebarProps) {
   useEffect(() => {
     if (!mobileOpen) return;
@@ -155,7 +160,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         {/* Compact Quick Action Chips */}
-        <div className="px-3 pb-2 flex items-center gap-1.5">
+        <div className="px-3 pb-2 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -178,6 +183,20 @@ export const Sidebar = memo(function Sidebar({
             <ArrowDownCircle className="w-3 h-3 text-[#1DB954]" />
             <span>Downloads{downloadedTracksCount > 0 ? ` (${downloadedTracksCount})` : ''}</span>
           </button>
+          {onOpenAudioStudio ? (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAudioStudio();
+                onCloseMobile();
+              }}
+              aria-label="Open Audio DSP Studio"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#232323] hover:bg-[#2A2A2A] text-white text-xs font-medium transition-colors whitespace-nowrap"
+            >
+              <Sliders className={`w-3 h-3 ${dspActive ? 'text-[#1DB954]' : 'text-zinc-400'}`} />
+              <span>Audio DSP</span>
+            </button>
+          ) : null}
         </div>
 
         {/* Scrollable Playlist Entries */}

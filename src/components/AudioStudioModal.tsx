@@ -54,8 +54,8 @@ import {
   type TestSignalType,
   type TubeMode,
   type WavComparisonResult,
-} from '../../utils/dspEngine';
-import { EQ_BANDS } from '../../utils/playerState';
+} from '../utils/dspEngine';
+import { EQ_BANDS } from '../utils/playerState';
 import { DspSpectrumCanvas } from './DspSpectrumCanvas';
 
 type StudioTabId =
@@ -1048,7 +1048,7 @@ export function AudioStudioModal({
               </div>
 
               <div className="flex flex-wrap gap-2">
-                {(Object.keys(REVERB_PRESET_DEFAULTS) as ReverbPresetId[]).map((preset) => (
+                {(Object.keys(REVERB_PRESET_DEFAULTS) as Array<Exclude<ReverbPresetId, 'custom'>>).map((preset) => (
                   <button
                     key={preset}
                     type="button"

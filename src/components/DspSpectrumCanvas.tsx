@@ -3,7 +3,7 @@ import {
   computeDspFrequencyResponseCurve,
   type DspAnalysisSnapshot,
   type DspEngineState,
-} from '../../utils/dspEngine';
+} from '../utils/dspEngine';
 
 interface DspSpectrumCanvasProps {
   dspState: DspEngineState;

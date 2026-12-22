@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { ArtistView } from './components/ArtistView';
 import appLogo from './assets/images/isaistream_app_logo_1797443898962.jpg';
+import { AudioStudioModal } from './components/AudioStudioModal';
 import { CoverArt } from './components/CoverArt';
 import { FullScreenPlayer } from './components/FullScreenPlayer';
 import { HomeView, type HomeTab } from './components/HomeView';
@@ -39,6 +40,12 @@ import type {
   SpotifyDirectoryItem,
 } from './types/music';
 import {
+  sanitizeDspState,
+  type DspEngineState,
+} from './utils/dspEngine';
+import { DSP_STATE_STORAGE_KEY } from './utils/playerState';
+import { WebAudioDspProcessor } from './utils/webAudioDspGraph';
+import {
   buildOfflineTrackKey,
   clearAllOfflineDownloads,
   createOfflineHlsLoaderClass,
@@ -60,6 +67,7 @@ import {
   fallbackResolvePlaylistBatch,
   fallbackResolveSongAudio,
   fallbackSearchTamilSongs,
+  isNativeMobileRuntime,
 } from './utils/mobileApiFallback';
 import { readJsonSafe, resolveApiUrl } from './utils/safeFetchJson';
 import {
@@ -200,6 +208,33 @@ function isHlsSong(song?: Song | null): boolean {
     song.streamUrl.includes('/api/tamil/gaana-hls') ||
     /\.m3u8(\?|$)/i.test(song.streamUrl)
   );
+}
+
+function resolvePlayableAudioHref(rawUrl: string): { href: string; corsSafe: boolean } {
+  const resolved = resolveApiUrl(rawUrl);
+  if (
+    resolved.startsWith('blob:') ||
+    resolved.startsWith('data:') ||
+    resolved.startsWith('/') ||
+    resolved.includes('/api/tamil/')
+  ) {
+    return { href: resolved, corsSafe: true };
+  }
+  try {
+    const parsed = new URL(resolved, window.location.origin);
+    if (parsed.origin === window.location.origin) {
+      return { href: parsed.href, corsSafe: true };
+    }
+    if (!isNativeMobileRuntime() && parsed.protocol === 'https:') {
+      return {
+        href: resolveApiUrl(`/api/tamil/stream-audio?url=${encodeURIComponent(parsed.href)}`),
+        corsSafe: true,
+      };
+    }
+  } catch {
+    // Fall back to resolved string
+  }
+  return { href: resolved, corsSafe: false };
 }
 
 function stripPreviewStream(song: Song): Song {
@@ -440,8 +475,14 @@ export default function App() {
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [fullScreenOpen, setFullScreenOpen] = useState(false);
 
-  // Modals & toast
+  // Modals, Audio DSP Studio & toast
   const [autoBuilderOpen, setAutoBuilderOpen] = useState(false);
+  const [audioStudioOpen, setAudioStudioOpen] = useState(false);
+  const [dspState, setDspState] = useState<DspEngineState>(() =>
+    sanitizeDspState(loadStoredJson<unknown>(DSP_STATE_STORAGE_KEY, null))
+  );
+  const dspProcessorRef = useRef<WebAudioDspProcessor | null>(null);
+  const [activePlaybackAnalyser, setActivePlaybackAnalyser] = useState<AnalyserNode | null>(null);
   const [songToAdd, setSongToAdd] = useState<Song | null>(null);
   const [refreshingPlaylistId, setRefreshingPlaylistId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -461,6 +502,8 @@ export default function App() {
   fullScreenOpenRef.current = fullScreenOpen;
   const autoBuilderOpenRef = useRef(autoBuilderOpen);
   autoBuilderOpenRef.current = autoBuilderOpen;
+  const audioStudioOpenRef = useRef(audioStudioOpen);
+  audioStudioOpenRef.current = audioStudioOpen;
   const songToAddRef = useRef(songToAdd);
   songToAddRef.current = songToAdd;
   const lastRootBackAtRef = useRef(0);
@@ -506,6 +549,16 @@ export default function App() {
 
   const closeAutoBuilder = useCallback(() => {
     setAutoBuilderOpen(false);
+    dismissModalHistoryIfNeeded();
+  }, [dismissModalHistoryIfNeeded]);
+
+  const openAudioStudio = useCallback(() => {
+    setAudioStudioOpen(true);
+    pushBrowserHistory({ isaiModal: true });
+  }, []);
+
+  const closeAudioStudio = useCallback(() => {
+    setAudioStudioOpen(false);
     dismissModalHistoryIfNeeded();
   }, [dismissModalHistoryIfNeeded]);
 
@@ -856,6 +909,50 @@ export default function App() {
 
   const resolvedCurrentSongRef = useRef(resolvedCurrentSong);
   resolvedCurrentSongRef.current = resolvedCurrentSong;
+  const dspStateRef = useRef(dspState);
+  dspStateRef.current = dspState;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DSP_STATE_STORAGE_KEY, JSON.stringify(dspState));
+    } catch {
+      // Ignore quota errors
+    }
+    dspProcessorRef.current?.applyState(dspState, resolvedCurrentSongRef.current?.mood);
+  }, [dspState]);
+
+  useEffect(() => {
+    dspProcessorRef.current?.applyState(dspStateRef.current, resolvedCurrentSong?.mood);
+  }, [resolvedCurrentSong?.id, resolvedCurrentSong?.mood]);
+
+  useEffect(() => {
+    return () => {
+      dspProcessorRef.current?.dispose();
+      dspProcessorRef.current = null;
+    };
+  }, []);
+
+  const ensureDspAttachedAndSynced = useCallback((allowAttach = true) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!dspProcessorRef.current) {
+      dspProcessorRef.current = new WebAudioDspProcessor();
+    }
+    if (!dspProcessorRef.current.isInitialized()) {
+      if (!allowAttach) return;
+      const ok = dspProcessorRef.current.attach(
+        audio,
+        dspStateRef.current,
+        resolvedCurrentSongRef.current?.mood
+      );
+      if (ok) {
+        setActivePlaybackAnalyser(dspProcessorRef.current.getAnalyser());
+      }
+    } else {
+      dspProcessorRef.current.applyState(dspStateRef.current, resolvedCurrentSongRef.current?.mood);
+    }
+    void dspProcessorRef.current.resumeIfNeeded();
+  }, []);
   const resolvedQueueRef = useRef(resolvedQueue);
   resolvedQueueRef.current = resolvedQueue;
   const currentTimeRef = useRef(initialResume?.currentTime ?? 0);
@@ -1082,6 +1179,7 @@ export default function App() {
       if (useHls && Hls.isSupported()) {
         runInternalAudioTransition(() => {
           audio.pause();
+          audio.crossOrigin = 'anonymous';
           if (audio.hasAttribute('src')) {
             audio.removeAttribute('src');
             audio.load();
@@ -1103,6 +1201,7 @@ export default function App() {
           if (cancelled) return;
           applyPendingResumeSeek(audio);
           if (isPlayingRef.current) {
+            ensureDspAttachedAndSynced(true);
             audio
               .play()
               .then(() => {
@@ -1173,16 +1272,22 @@ export default function App() {
         return;
       }
 
-      const streamHref = resolveApiUrl(resolvedCurrentSong.streamUrl);
+      const { href: streamHref, corsSafe } = resolvePlayableAudioHref(resolvedCurrentSong.streamUrl);
       const targetHref = new URL(streamHref, window.location.origin).href;
       if (audio.src !== targetHref) {
         runInternalAudioTransition(() => {
+          if (corsSafe) {
+            audio.crossOrigin = 'anonymous';
+          } else {
+            audio.removeAttribute('crossorigin');
+          }
           audio.src = streamHref;
           audio.load();
         });
       }
 
       if (isPlayingRef.current) {
+        ensureDspAttachedAndSynced(corsSafe);
         audio
           .play()
           .then(() => {
@@ -1216,10 +1321,12 @@ export default function App() {
 
           if (offline.kind === 'blob' && offline.objectUrl) {
             runInternalAudioTransition(() => {
+              audio.crossOrigin = 'anonymous';
               audio.src = offline.objectUrl!;
               audio.load();
             });
             if (isPlayingRef.current) {
+              ensureDspAttachedAndSynced(true);
               audio
                 .play()
                 .then(() => {
@@ -1246,6 +1353,7 @@ export default function App() {
           ) {
             runInternalAudioTransition(() => {
               audio.pause();
+              audio.crossOrigin = 'anonymous';
               if (audio.hasAttribute('src')) {
                 audio.removeAttribute('src');
                 audio.load();
@@ -1268,6 +1376,7 @@ export default function App() {
               if (cancelled) return;
               applyPendingResumeSeek(audio);
               if (isPlayingRef.current) {
+                ensureDspAttachedAndSynced(true);
                 audio
                   .play()
                   .then(() => {
@@ -1349,6 +1458,11 @@ export default function App() {
       if (!hlsRef.current && !audio.currentSrc && !audio.src) {
         return;
       }
+      const hasCors =
+        audio.crossOrigin === 'anonymous' ||
+        audio.currentSrc.startsWith('blob:') ||
+        audio.currentSrc.startsWith(window.location.origin);
+      ensureDspAttachedAndSynced(hasCors);
       audio.play().catch((err) => {
         if (err?.name === 'NotAllowedError') {
           setIsPlaying(false);
@@ -1362,7 +1476,7 @@ export default function App() {
         audio.pause();
       });
     }
-  }, [isPlaying, resolvedCurrentSong, currentSongIsOffline, runInternalAudioTransition]);
+  }, [isPlaying, resolvedCurrentSong, currentSongIsOffline, runInternalAudioTransition, ensureDspAttachedAndSynced]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -1722,6 +1836,11 @@ export default function App() {
     window.addEventListener('keydown', onFirstUserActivation, { once: true, capture: true });
 
     const handleSystemBack = (source: 'popstate' | 'native' | 'cordova') => {
+      if (audioStudioOpenRef.current) {
+        setAudioStudioOpen(false);
+        if (source === 'popstate') pushBrowserHistory();
+        return;
+      }
       if (songToAddRef.current) {
         setSongToAdd(null);
         if (source === 'popstate') pushBrowserHistory();
@@ -3274,6 +3393,8 @@ export default function App() {
           onNavigate={handleNavigate}
           onOpenDownloads={handleOpenDownloads}
           onOpenAutoBuilder={openAutoBuilder}
+          dspActive={!dspState.masterBypass}
+          onOpenAudioStudio={openAudioStudio}
         />
 
         {/* Main Content Viewport */}
@@ -3660,6 +3781,8 @@ export default function App() {
                 onOpenPlayingPlaylist={handleOpenPlayingPlaylist}
                 onMinimize={handleMinimizePlayer}
                 onBrowseHome={handleOpenHomeView}
+                dspActive={!dspState.masterBypass}
+                onOpenAudioStudio={openAudioStudio}
               />
             ) : null}
 
@@ -3850,6 +3973,8 @@ export default function App() {
         onOpenFullScreen={openFullScreenPlayer}
         onOpenPlayerPage={handleOpenPlayerView}
         onSelectArtist={handleSelectArtist}
+        dspActive={!dspState.masterBypass}
+        onOpenAudioStudio={openAudioStudio}
       />
 
       {/* Spotify Mobile 4-Tab Bottom Navigation Bar */}
@@ -3916,6 +4041,8 @@ export default function App() {
         onPlaySong={handlePlaySongInQueue}
         onRequestAddToPlaylist={openAddToPlaylistModal}
         onOpenPlayingPlaylist={handleOpenPlayingPlaylist}
+        dspActive={!dspState.masterBypass}
+        onOpenAudioStudio={openAudioStudio}
       />
 
       {/* Toast Notification */}
@@ -3930,6 +4057,14 @@ export default function App() {
       ) : null}
 
       {/* Modals */}
+      <AudioStudioModal
+        isOpen={audioStudioOpen}
+        dspState={dspState}
+        activePlaybackAnalyser={activePlaybackAnalyser}
+        onChangeDspState={setDspState}
+        onClose={closeAudioStudio}
+      />
+
       <AutoPlaylistModal
         open={autoBuilderOpen}
         onClose={closeAutoBuilder}

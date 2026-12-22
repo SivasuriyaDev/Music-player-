@@ -1,4 +1,6 @@
 import http from 'http';
+import { Readable } from 'stream';
+import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -372,6 +374,85 @@ async function startServer() {
     } catch (err) {
       console.error('Gaana HLS proxy error:', err);
       return res.status(502).json({ error: 'Failed to stream audio segment from CDN.' });
+    }
+  });
+
+  // Safe SSRF-guarded Range-capable CORS audio streaming proxy for Web Audio DSP & AnalyserNode
+  app.all('/api/tamil/stream-audio', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return res.status(405).json({ error: 'Method not allowed.' });
+    }
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return res.status(400).json({ error: 'Invalid audio URL.' });
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\./.test(host)
+      ) {
+        return res.status(403).json({ error: 'Private network addresses are blocked.' });
+      }
+
+      const reqHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      };
+      if (typeof req.headers.range === 'string' && req.headers.range) {
+        reqHeaders.Range = req.headers.range;
+      }
+
+      const upstream = await fetch(parsed.href, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: reqHeaders,
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!upstream.ok && upstream.status !== 206) {
+        return res.status(upstream.status).json({ error: 'Failed to stream remote audio.' });
+      }
+
+      const ct = upstream.headers.get('content-type') || 'audio/mp4';
+      if (!/(audio|mp4|mpeg|aac|ogg|flac|octet-stream|video\/mp2t)/i.test(ct)) {
+        return res.status(415).json({ error: 'Unsupported media type.' });
+      }
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+      res.setHeader('Content-Type', ct);
+      const cl = upstream.headers.get('content-length');
+      if (cl) res.setHeader('Content-Length', cl);
+      const cr = upstream.headers.get('content-range');
+      if (cr) res.setHeader('Content-Range', cr);
+      res.setHeader('Cache-Control', 'private, max-age=600');
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        return res.status(upstream.status === 206 ? 206 : 200).end();
+      }
+
+      res.status(upstream.status === 206 ? 206 : 200);
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeReadableStream);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).end();
+        } else {
+          res.destroy();
+        }
+      });
+      res.on('close', () => {
+        nodeStream.destroy();
+      });
+      nodeStream.pipe(res);
+      return;
+    } catch {
+      if (!res.headersSent) {
+        return res.status(502).json({ error: 'Unable to stream audio file.' });
+      }
+      return;
     }
   });
 
